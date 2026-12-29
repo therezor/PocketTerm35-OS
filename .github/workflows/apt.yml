@@ -1,0 +1,55 @@
+name: apt
+
+# Publishes the released packages to the apt repository on GitHub Pages.
+# Not a job of release.yml: that runs on a tag, and Pages and its signing key
+# are open to main only.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency: pages
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils gpg gpgv
+
+      # Older ones too, so a device can go back a version.
+      - name: Fetch the last five releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir debs
+          gh release list --exclude-drafts --exclude-pre-releases -L 5 --json tagName -q '.[].tagName' > tags
+          while read -r tag; do
+            gh release download "$tag" -p pt35-desktop_arm64.deb -O "debs/$tag.deb"
+          done < tags
+
+      - name: Build and sign
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          gpg --batch --import <<< "$APT_SIGNING_KEY"
+          packaging/apt/build.sh debs site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deploy

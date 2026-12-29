@@ -15,10 +15,15 @@ case "$1" in
 esac
 
 # ---------------------------------------------------------------- which user
-# The session runs as a real user, not root: whoever installed it (PT35_USER or
-# SUDO_USER), else the first regular account on the box.
+# The session runs as a real user, not root: PT35_USER, else the one it already
+# runs as, so an apt upgrade from another account does not move it. Then
+# whoever installed it, else the first regular account on the box.
 pt35_user() {
-  for candidate in "${PT35_USER:-}" "${SUDO_USER:-}"; do
+  current=""
+  if grep -qs pt35-session /etc/greetd/config.toml; then
+    current=$(sed -n 's/^user = "\(.*\)"$/\1/p' /etc/greetd/config.toml | head -n1)
+  fi
+  for candidate in "${PT35_USER:-}" "$current" "${SUDO_USER:-}"; do
     if [ -n "$candidate" ] && [ "$candidate" != root ] && id "$candidate" >/dev/null 2>&1; then
       echo "$candidate"; return
     fi

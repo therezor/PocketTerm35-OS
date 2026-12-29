@@ -296,6 +296,12 @@ CI runs on arm64: fmt, clippy with `-D warnings`, tests, shellcheck, overlay che
 A release is a `v*` tag. Give it a section in `CHANGELOG.md` first: the release
 notes are cut from it, and the release fails without one.
 
+A release then runs `apt.yml`, which rebuilds the apt repository on GitHub Pages
+from the last five releases (`packaging/apt/build.sh`). The private key is the
+`APT_SIGNING_KEY` secret of the `github-pages` environment, open to `main` only.
+The public half is in `packaging/apt/pt35-desktop.sources`, the one file a
+device needs. Never change the key: every device would refuse the repository.
+
 ## Device loop
 
 The board is a Pi 5 at `rezor@192.168.1.10` with passwordless sudo and the repo in

@@ -1,0 +1,16 @@
+Types: deb
+URIs: https://therezor.github.io/PocketTerm35-OS
+Suites: stable
+Components: main
+Architectures: arm64
+Signed-By:
+ -----BEGIN PGP PUBLIC KEY BLOCK-----
+ .
+ mDMEazN7PRYJKwYBBAHaRw8BAQdAzN1q24fzC5VJ6gAS9p+Y4xew3jvTw/Ji5DNe
+ 31RcL7W0G3B0MzUtZGVza3RvcCBhcHQgcmVwb3NpdG9yeYivBBMWCgBXFiEEZBVq
+ D3ZDN7xrq8TpsOTTgNz8NRoFAmszez0bFIAAAAAABAAObWFudTIsMi41KzEuMTIs
+ MCwzAhsDBQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAAAoJELDk04Dc/DUaWucB
+ AKCoxQAR9yKNxYkjGn7UO3J2KH8VNVD/L7C3gWnGtZ0xAQD8i1CpZe8fsXcZWpTW
+ qv9hxbU4UQKdfm8wXb6N7q6AAw==
+ =N0zd
+ -----END PGP PUBLIC KEY BLOCK-----
