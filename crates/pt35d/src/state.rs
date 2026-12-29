@@ -9,6 +9,7 @@ use pt35_common::ipc::{
 use pt35_common::menu::MenuTree;
 use pt35_common::theme::Theme;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
 
 use pt35_common::sway::Sway;
 
@@ -39,6 +40,9 @@ pub struct Session {
     mode_before_menu: InputMode,
     /// Exactly what is bound right now, so it can be taken back exactly.
     bound: Vec<crate::modes::Bind>,
+    /// The key repeat and cursor settings sway holds. It takes 70 ms to apply
+    /// them, changed or not, so the same ones are not sent twice.
+    settings_sent: String,
     /// swaylock, while it is up. It is a layer surface and not in the tree, so
     /// the desktop reads as empty under it.
     lock_proc: Option<Child>,
@@ -60,6 +64,13 @@ pub struct Session {
     brightness_changes: u64,
     /// When the focused window was last captured for the switcher.
     last_preview: std::time::Instant,
+    /// Counts the menu's screens. It reports one before it draws it, so a
+    /// capture that spans a change may have the menu in it.
+    menu_screens: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The window in front and since when, and a count of its changes.
+    front: Option<i64>,
+    front_since: std::time::Instant,
+    front_changes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// True while the menu on screen is standing in for a desktop. It gets out
     /// of the way as soon as there is a window to get out of the way of.
     menu_is_desktop: bool,
@@ -129,9 +140,14 @@ impl Session {
             mode_applied: false,
             mode_before_menu: InputMode::Buttons,
             bound: Vec::new(),
+            settings_sent: String::new(),
             lock_proc: None,
             wake_proc: None,
             last_preview: std::time::Instant::now(),
+            menu_screens: Default::default(),
+            front: None,
+            front_since: std::time::Instant::now(),
+            front_changes: Default::default(),
             // Asked off the startup path, by the first poll: a stock keyboard
             // takes 0.4s to say nothing.
             serial_backlight: None,
@@ -185,6 +201,10 @@ impl Session {
         let Some(id) = front_window(&self.status) else {
             return;
         };
+        // One that has only now come to the front may not have painted yet.
+        if self.front != Some(id) || self.front_since.elapsed() < FRONT_SETTLES {
+            return;
+        }
         let dir = pt35_common::paths::previews_dir();
         if std::fs::create_dir_all(&dir).is_err() {
             return;
@@ -192,21 +212,20 @@ impl Session {
         let path = dir.join(format!("{id}.ppm"));
         let top = self.theme.bar.height;
         let area = format!("0,{top} 640x{}", 480 - top);
-        // Written aside and renamed, so the menu never reads half a picture.
-        let spawned = Command::new("sh")
-            .args([
-                "-c",
-                r#"grim -s 0.3 -t ppm -g "$1" "$2.tmp" && mv "$2.tmp" "$2""#,
-                "pt35-preview",
-                &area,
-                &path.to_string_lossy(),
-            ])
+        let spawned = Command::new("grim")
+            .args(["-t", "ppm", "-g", &area, "-"])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
         if let Ok(child) = spawned {
-            reap(child);
+            let unchanged = |count: &std::sync::Arc<std::sync::atomic::AtomicU64>| {
+                let (count, before) = (count.clone(), count.load(Ordering::SeqCst));
+                move || count.load(Ordering::SeqCst) == before
+            };
+            let no_menu = unchanged(&self.menu_screens);
+            let still_front = unchanged(&self.front_changes);
+            std::thread::spawn(move || save_preview(child, &path, no_menu, still_front));
         }
     }
 
@@ -411,6 +430,7 @@ impl Session {
     pub fn after_sway_reload(&mut self) {
         log::info!("sway reloaded its config; binding again");
         self.bound.clear();
+        self.settings_sent.clear();
         self.sent_rules.clear();
         self.apply_assignments();
         self.apply_wallpaper();
@@ -516,9 +536,14 @@ impl Session {
             }
         }
         self.refresh_windows();
-        // Keep the preview of the window in front fresh, slowly: a shot costs
-        // about 80ms of one core, so once every PREVIEW_EVERY at most.
-        if self.last_preview.elapsed() >= PREVIEW_EVERY {
+        // Keep the preview of the window in front fresh, slowly.
+        // A window with none yet gets its first at once: the one taken as the
+        // menu opens is dropped when the menu draws first.
+        let missing = front_window(&self.status).is_some_and(|id| {
+            let dir = pt35_common::paths::previews_dir();
+            !dir.join(format!("{id}.ppm")).exists()
+        });
+        if missing || self.last_preview.elapsed() >= PREVIEW_EVERY {
             self.capture_preview();
         }
         prune_previews(&self.status.windows);
@@ -560,6 +585,12 @@ impl Session {
                 }
             }
             Err(_) => self.sway = None,
+        }
+        let front = front_window(&self.status);
+        if front != self.front {
+            self.front = front;
+            self.front_since = std::time::Instant::now();
+            self.front_changes.fetch_add(1, Ordering::SeqCst);
         }
         self.open_menu_on_empty_desktop();
     }
@@ -845,6 +876,7 @@ impl Session {
                 launcher_active,
                 page,
             } => {
+                self.menu_screens.fetch_add(1, Ordering::SeqCst);
                 self.status.launcher_active = launcher_active && self.menu_proc.is_some();
                 self.menu_page = page;
                 Ok(Response::Ok)
@@ -1044,10 +1076,12 @@ impl Session {
                 self.menu_is_desktop = false;
             }
             // The window you are leaving, as it looks now. Started before the
-            // menu: grim reads the frame in its first ~20ms, the menu draws its
-            // own at ~75ms.
+            // menu, and dropped if the menu draws before grim has the frame.
             if !running {
+                // It may be dropped, so it does not put off the next one.
+                let last = self.last_preview;
                 self.capture_preview();
+                self.last_preview = last;
                 self.close_popups();
             }
             let mode = self.status.input_mode;
@@ -1124,7 +1158,12 @@ impl Session {
             self.sway_command(&bind.bind())?;
             self.bound.push(bind);
         }
-        self.sway_command(&crate::modes::settings(mode, &pointer, &buttons).join(", "))?;
+        let settings = crate::modes::settings(mode, &pointer, &buttons).join(", ");
+        if settings != self.settings_sent {
+            self.settings_sent.clear();
+            self.sway_command(&settings)?;
+            self.settings_sent = settings;
+        }
         self.status.input_mode = mode;
         Ok(())
     }
@@ -1806,6 +1845,9 @@ struct Probe {
 /// How often the window in front is captured while you use it.
 const PREVIEW_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// How long a window is in front before a picture of the screen is one of it.
+const FRONT_SETTLES: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// The window a capture of the screen shows: the focused one, or with the
 /// menu holding focus, the tiled one on the current workspace.
 pub fn front_window(status: &pt35_common::ipc::Status) -> Option<i64> {
@@ -1820,6 +1862,70 @@ pub fn front_window(status: &pt35_common::ipc::Status) -> Option<i64> {
                 .find(|w| w.workspace == status.workspace && !w.floating)
         })
         .map(|w| w.id)
+}
+
+/// Keep what grim prints, if the menu was not up when it had the frame and the
+/// same window is in front after it. grim's first byte comes after the capture,
+/// so nothing drawn later is in it. sway's news of a switch takes longer.
+fn save_preview(
+    mut grim: Child,
+    path: &std::path::Path,
+    no_menu: impl Fn() -> bool,
+    still_front: impl Fn() -> bool,
+) {
+    use std::io::Read;
+    let mut shot = vec![0];
+    let mut keep = false;
+    if let Some(mut out) = grim.stdout.take() {
+        keep = out.read_exact(&mut shot).is_ok() && no_menu();
+        keep &= out.read_to_end(&mut shot).is_ok();
+    }
+    if !grim.wait().is_ok_and(|status| status.success()) || !keep {
+        return;
+    }
+    let Some(shot) = shrink(&shot) else {
+        return;
+    };
+    std::thread::sleep(FRONT_SETTLES / 2);
+    if !still_front() {
+        return;
+    }
+    // Written aside and renamed, so the menu never reads half a picture.
+    let part = path.with_extension("tmp");
+    if std::fs::write(&part, shot).is_ok() {
+        let _ = std::fs::rename(&part, path);
+    }
+}
+
+/// A PPM at a third of its size, each pixel the mean of nine. grim can scale,
+/// but it takes 50 ms before its first byte, and the menu is up by then.
+fn shrink(ppm: &[u8]) -> Option<Vec<u8>> {
+    const BY: usize = 3;
+    let mut fields = ppm.splitn(5, u8::is_ascii_whitespace);
+    if fields.next()? != b"P6" {
+        return None;
+    }
+    let mut number = || std::str::from_utf8(fields.next()?).ok()?.parse().ok();
+    let (width, height, _depth): (usize, usize, usize) = (number()?, number()?, number()?);
+    let pixels = fields.next()?;
+    if pixels.len() < width * height * 3 {
+        return None;
+    }
+    let (w, h) = (width / BY, height / BY);
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    out.reserve(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            for channel in 0..3 {
+                let sum: usize = (0..BY * BY)
+                    .map(|i| (x * BY + i % BY, y * BY + i / BY))
+                    .map(|(px, py)| pixels[(py * width + px) * 3 + channel] as usize)
+                    .sum();
+                out.push((sum / (BY * BY)) as u8);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Drop the pictures of windows that have closed.
@@ -1850,6 +1956,19 @@ fn load_or_default<T: serde::de::DeserializeOwned + Default>(relative: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_shrinks_to_a_third_and_a_short_one_is_refused() {
+        // Two blocks of nine, black then white, and a row left over.
+        let mut ppm = b"P6\n6 4\n255\n".to_vec();
+        for _ in 0..4 {
+            ppm.extend([[0; 9], [255; 9]].concat());
+        }
+        let small = shrink(&ppm).unwrap();
+        assert_eq!(small, b"P6\n2 1\n255\n\x00\x00\x00\xff\xff\xff");
+        assert!(shrink(&ppm[..40]).is_none());
+        assert!(shrink(b"").is_none());
+    }
 
     #[test]
     fn the_desktop_menu_knows_when_to_stay_out_of_the_way() {
