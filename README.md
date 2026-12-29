@@ -74,7 +74,8 @@ You need a PocketTerm35 with a Pi 4B or Pi 5, and **Raspberry Pi OS (Trixie)
 curl -fsSL https://raw.githubusercontent.com/therezor/PocketTerm35-OS/main/install.sh | sudo bash
 ```
 
-This downloads the latest release and installs it with all its dependencies.
+This adds the project's apt repository and installs the latest release from it,
+with all its dependencies.
 It also sets up the screen, touch, login and the udev rules.
 
 **2. Flash the keyboard firmware.** Recommended.
@@ -100,10 +101,13 @@ You log in straight to the desktop.
 
 | to | run |
 |---|---|
-| update | the install command again |
+| update | `sudo apt update && sudo apt upgrade`, then reboot |
 | remove | `curl -fsSL https://raw.githubusercontent.com/therezor/PocketTerm35-OS/main/install.sh \| sudo bash -s -- --uninstall` |
 | build from a checkout | `sudo ./install.sh --from-source` (needs rustup) |
 | see what it would do | add `--dry-run` |
+
+Installed 0.5.0 or older? Run the install command once more. It adds the apt
+repository, and updates come with the rest of the system from then on.
 
 Removing puts the old login back and leaves your files in `~/.config` alone.
 Reboot after.

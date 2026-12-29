@@ -16,9 +16,10 @@
 #   --version          print the installer version
 set -euo pipefail
 
-VERSION="0.5.0"
+VERSION="0.5.1"
 REPO="${PT35_REPO:-therezor/PocketTerm35-OS}"
 SHARE=/usr/share/pt35-desktop
+APT_SOURCE=/etc/apt/sources.list.d/pt35-desktop.sources
 DRY=0; UNINSTALL=0; FROM_SOURCE=0; FLASH_KEYBOARD=0; TARGET_USER=""
 AI=ask; AI_MODEL=""
 
@@ -133,33 +134,30 @@ source_dir() {
   fi
 }
 
+# The package comes from the project's apt repository, so apt checks its
+# signature here and `apt upgrade` updates it from then on.
 install_from_release() {
-  local tmp url deb sums
+  local tmp url
   tmp=$(mktemp -d)
-  url="https://github.com/$REPO/releases/latest/download"
-  deb="$tmp/pt35-desktop_arm64.deb"
-  sums="$tmp/SHA256SUMS"
+  url="https://${REPO%%/*}.github.io/${REPO#*/}/pt35-desktop.sources"
 
-  msg "downloading the latest release from $REPO"
-  if ! curl -fsSL -o "$deb" "$url/pt35-desktop_arm64.deb"; then
-    warn "no published release yet: building from source instead"
+  msg "adding the apt repository of $REPO"
+  if ! curl -fsSL -o "$tmp/pt35-desktop.sources" "$url"; then
+    warn "no apt repository at $url: building from source instead"
     clone_and_build "$tmp"
     return
   fi
-  curl -fsSL -o "$sums" "$url/SHA256SUMS" \
-    || die "could not download SHA256SUMS for the release, so the package cannot be checked. Try again"
-  msg "verifying checksum"
-  run "(cd '$tmp' && grep 'pt35-desktop_arm64.deb' SHA256SUMS | sha256sum -c -)" \
-    || die "the downloaded package does not match SHA256SUMS"
+  run "install -m644 '$tmp/pt35-desktop.sources' '$APT_SOURCE'"
+  run "DEBIAN_FRONTEND=noninteractive apt-get update -qq"
   # A config file the package ships may already be there, edited or put there
   # by a source install. dpkg would stop to ask, and with no terminal it fails
   # halfway. Keep the one on disk; the package's lands beside it as .dpkg-dist.
   run "PT35_USER='$TARGET_USER' DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold '$deb'"
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold pt35-desktop"
 }
 
-# No release to download: fetch the source and build it here instead, so the
-# one-command install works even before the first tag is cut.
+# No repository to install from, as in a fork: fetch the source and build it
+# here instead, so the one-command install still works.
 clone_and_build() {
   local tmp="$1"
   run "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git"
@@ -399,6 +397,7 @@ do_uninstall() {
     msg "removing the AI agent and its models"
     run "pt35-ai remove"
   fi
+  run "rm -f '$APT_SOURCE'"
   if dpkg -s pt35-desktop >/dev/null 2>&1; then
     msg "removing the pt35-desktop package"
     run "DEBIAN_FRONTEND=noninteractive apt-get remove -y pt35-desktop"
