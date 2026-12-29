@@ -1122,7 +1122,7 @@ fn strip_field_codes(exec: &str) -> String {
 // ------------------------------------------------------------------ about
 
 fn about() -> Items {
-    let mut out = vec![read_item("Shell", env!("CARGO_PKG_VERSION"), "computer")];
+    let mut out = vec![read_item("Shell", env!("CARGO_PKG_VERSION"), "pt35-skull")];
     if let Ok(model) = std::fs::read_to_string("/proc/device-tree/model") {
         let model = model
             .trim_end_matches('\0')
@@ -1135,13 +1135,13 @@ fn about() -> Items {
         .as_deref()
         .and_then(os_name)
     {
-        out.push(read_item("System", &name, "start-here"));
+        out.push(read_item("System", &name, "applications-all"));
     }
     if let Some(kernel) = run("uname", &["-r"]) {
-        out.push(read_item("Kernel", kernel.trim(), "application-x-firmware"));
+        out.push(read_item("Kernel", kernel.trim(), "preferences-system"));
     }
     if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
-        out.push(read_item("Hostname", host.trim(), "network-workgroup"));
+        out.push(read_item("Hostname", host.trim(), "network-wired"));
     }
     out.push(read_item("Display", &display(), "video-display"));
     out
@@ -1197,7 +1197,7 @@ pub const PALETTES: &[(&str, &[(&str, &str)])] = &[
     (
         "Mint",
         &palette([
-            "#0a1310", "#121f1a", "#dcf3e5", "#7aa48e", "#3ddc97", "#06130d", "#e8c468", "#ef6b73",
+            "#0a1310", "#14231d", "#dcf3e5", "#7aa48e", "#3ddc97", "#06130d", "#e8c468", "#ef6b73",
             "#3ddc97", "#254236", "#3ddc97", "#ef6b73", "#5fd0e8", "#e8c468", "#254236",
         ]),
     ),
@@ -1330,7 +1330,7 @@ fn bar_options() -> Items {
             "Skull menu button",
             &format!("bar.menu_icon={}", if skull { "bars" } else { "skull" }),
             skull,
-            "view-app-grid",
+            "pt35-skull",
         ),
     ]
 }
@@ -1338,7 +1338,14 @@ fn bar_options() -> Items {
 /// The menu, the launcher and the switcher.
 fn menu_options() -> Items {
     let menu = pt35_common::load_theme().menu;
+    let grid = menu.launcher == pt35_common::theme::LauncherLayout::Grid;
     vec![
+        switch_row(
+            "App grid",
+            &format!("menu.launcher={}", if grid { "list" } else { "grid" }),
+            grid,
+            "view-app-grid",
+        ),
         switch_row(
             "Row numbers",
             &format!("menu.show_numbers={}", !menu.show_numbers),

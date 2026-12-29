@@ -212,6 +212,7 @@ install_from_source() {
   run "install -m644 '$src/config/sway/config' '$SHARE/sway/config'"
   run "install -m644 '$src/config/foot/foot.ini' '$SHARE/foot/foot.ini'"
   run "install -m644 '$src/config/pt35/'*.toml '$SHARE/pt35/'"
+  run "install -d '$SHARE/fonts' && install -m644 '$src/assets/fonts/'* '$SHARE/fonts/'"
   run "install -m755 '$src/scripts/pt35-probe.sh' '$SHARE/pt35-probe.sh'"
   run "install -d '$SHARE/firmware/stock'"
   run "install -m644 '$src/firmware/code.py' '$SHARE/firmware/'"

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0 (2026-12-29)
+
+### Added
+
+- The launcher is a grid of app icons. Settings > Menu > App grid brings the
+  list back.
+
+### Changed
+
+- A new look for the bar and the menu, after Gh0st OS, with fonts and icons of
+  its own.
+- The menu opens in about 25 ms on a Pi 5, not 125. Moving through it uses a
+  fifth of the CPU.
+- Row numbers are off by default. Settings > Menu > Row numbers brings them
+  back.
+
+### Fixed
+
+- A window's preview in the switcher no longer shows the menu, or a blank
+  screen.
+
 ## 0.4.6 (2026-11-14)
 
 ### Added

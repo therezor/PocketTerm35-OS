@@ -103,7 +103,7 @@ them.
 
 The menu is modal, for a stock unit where the letters are the buttons: nav mode
 (A opens, B back, X search, Y home) and filter mode. The D-pad sideways changes
-a quick setting and nothing else. Back is B, and from the top screen back means
+a quick setting, or moves between tiles. Back is B, and from the top screen back means
 out, so no legend names Start: it is the same exit in one press.
 
 Start is bound by `pt35d`, not the sway config. A sway binding beats any
@@ -116,6 +116,11 @@ The window switcher is a horizontal strip of cards in taskbar order, Launcher
 first. Left and right move. It opens on the window you are in, centred and
 highlighted. B on it returns to the app. X closes every
 window, behind a confirmation.
+
+The launcher is a grid of apps, 4 by 3 (`[menu] launcher`, `list` for rows),
+with a dock on the right: Windows, Settings, Power. Right from the end of a
+line goes to the dock on the same line, and left comes back to it. A name too
+long for its tile is whole in the header while it is selected.
 
 On the launcher, typing starts a search (`type_to_search`, off for stock
 firmware) and X does too. Matches rank by name prefix, word start, anywhere,
@@ -181,21 +186,39 @@ window appears in front.
   No "nothing open" text: with no windows the menu covers the bar.
 - A toast takes the slot area for a couple of seconds. It is the only feedback a
   key binding gets.
-- Bar 34px, menu header 46px, hint bar 46px, list rows 50px, tiles 86px.
-- Corners are 2px. Squared, not rounded.
+- Bar 34px, menu header 36px, hint bar 44px, list rows 50px, launcher tiles
+  112px, `menu.toml` tiles 86px.
+- The look is Gh0st OS's (`therezor/CardPuterZeroOS`). Corners are 8px
+  (`[menu] radius`), 12 on cards, 5 on small things. Depth is a darker 2px foot
+  under a shape: no shadows, gradients or hairlines. Only what is selected
+  stands up. The shapes are in `pt35-ui`'s `widgets.rs`: draw with those.
 - Motion is two things, each about 0.1s: the selection glides, a new screen
   settles. The draw loop runs at 60fps only while one is moving and sleeps
-  otherwise (`App::animating`). `[menu] animations` is a speed: 0 turns both
+  otherwise (`App::animating`). It is paced by the clock (`layer.rs`, `FRAME`):
+  paced by wake-ups, it drew several hundred frames a second. `[menu] animations` is a speed: 0 turns both
   off, and GTK's `enable-animations` with them; 1 to 5 run slowest to
   fastest, 3 the default (`theme::animation_spans`). `true` and `false` still
   read as 3 and 0. Settings > Appearance > Animations has the ladder. Qt's
   GTK theme does not read that setting.
 - Performance comes first. The menu is a new process per open, so nothing slow
   may run before its first frame. Measure it: `RUST_LOG=pt35_ui=debug
-  pt35-menu` logs the first frame, about 27 ms on a Pi 5. An icon miss once
+  pt35-menu` logs the first frame, about 16 ms on a Pi 5. An icon miss once
   walked every theme folder and cost 3.5s. fontdue once parsed every glyph of
   the four faces on each start, 70 ms and 57 MB. `ab_glyph` reads a glyph
-  when it is first drawn.
+  when it is first drawn. A grid of app icons cost 4 ms to find and draw, so
+  drawn icons are kept in `~/.cache/pt35/icons` until their source changes.
+- The faces are Inter and JetBrains Mono, cut down to 300 KB in
+  `assets/fonts` and installed to `/usr/share/pt35-desktop/fonts`. A glyph they
+  lack comes from DejaVu Sans, which is opened only then.
+- A window preview is a `grim` shot that races the menu's first frame. The menu
+  reports a screen before it draws it, and `pt35d` drops a shot that spans one.
+  `grim` never scales it: that takes 50 ms before the first byte, and every
+  shot was dropped. `pt35d` shrinks it (`shrink`).
+  A shot also counts only if the same window was in front 300 ms before it and
+  still is after: one that spans a switch shows the wrong window, or none.
+- sway takes 70 ms to apply `input` repeat settings, changed or not. `bind_mode`
+  sends them only when they differ (`settings_sent`). Sent on every open, they
+  were most of a 125 ms wait.
 - Mint on charcoal, mono for readouts and sans for labels. Geometry and colour
   live in `config/pt35/theme.toml`. Do not hardcode either in a widget.
   Settings > Appearance, Bar and Menu write `~/.config/pt35/appearance.toml`,
@@ -203,9 +226,11 @@ window appears in front.
   with more than two values (palette, accent, clock, speed) has a screen of
   its own, and its row reads out the value in use. A palette sets every
   colour and the wallpaper. GTK and Qt apps follow `[apps] color_scheme` through gsettings.
-- Icons come from the installed Papirus theme (`pt35-ui`'s `icon.rs`), tinted
-  from the symbolic set for status and full colour for apps. Nothing depends on
-  it: every icon falls back to the `glyph` letter or a drawn meter.
+- Status and menu icons are Lucide SVGs in `crates/pt35-ui/icons`, built in
+  under their freedesktop names (`icon.rs`, `OURS`). A row's icon sits on a
+  square whose hue comes from the name (`Colors::icon_tint`). App icons come
+  from the installed Papirus theme in full colour. Nothing depends on it: an
+  app with no icon gets its `glyph` letter.
 - An app profile's workspace is applied with a sway `assign` rule at startup, not
   by switching workspace before spawning: that is a race a slow app loses. A
   launch still goes to `launch_target` first so the app opens in front, but

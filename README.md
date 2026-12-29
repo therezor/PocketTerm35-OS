@@ -37,14 +37,15 @@ menu you drive with the D-pad. A mouse works too, built in or plugged in.
 <td><img src="docs/screenshots/appearance.png" width="300" alt="Appearance settings"></td>
 </tr>
 <tr>
-<td align="center">Right click a row for more</td>
+<td align="center">Right click an app for more</td>
 <td align="center">Six colour palettes, applied to GTK and Qt apps too</td>
 </tr>
 </table>
 
 ## Features
 
-- **Launcher.** Every installed app, recents and pins on top. Type to search.*
+- **Launcher.** Every installed app in a grid, recents and pins on top. Type to
+  search.*
 - **Taskbar.** One icon per open window. Tap one to switch.
 - **Window switcher.** Cards with a live picture of each window.
 - **Two input modes.** Buttons mode drives menus and apps with the D-pad.
@@ -55,7 +56,7 @@ menu you drive with the D-pad. A mouse works too, built in or plugged in.
   for it in a popup.
 - **CPU profiles.** Powersave, balanced and performance.
 - **Local AI agent.** Optional. darkwire in a terminal, on a model the Pi runs itself.
-- **Fast.** Plain Rust, drawn in software. The menu opens in about 75ms on a Pi 5.
+- **Fast.** Plain Rust, drawn in software. The menu opens in about 25ms on a Pi 5.
 
 \* With the patched keyboard firmware (install step 2).
 
@@ -268,4 +269,6 @@ No GTK, Qt or GL in the shell itself. It fits a 2 GB Pi.
 ## Licence
 
 MIT. The device-tree overlays in `boot/` are Waveshare's, unchanged. See
-[boot/README.md](boot/README.md).
+[boot/README.md](boot/README.md). The fonts in `assets/fonts` are Inter and
+JetBrains Mono, under the SIL Open Font License. The icons in
+`crates/pt35-ui/icons` are from Lucide, under the ISC licence.

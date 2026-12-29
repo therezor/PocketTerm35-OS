@@ -95,6 +95,9 @@ impl SurfaceSpec {
     }
 }
 
+/// Between two frames while something moves: 60 a second.
+const FRAME: Duration = Duration::from_millis(16);
+
 /// What a client of this module implements.
 pub trait App {
     /// Paint one frame. The canvas is already sized to the surface.
@@ -208,6 +211,8 @@ struct State<A: App + 'static> {
     /// Whether the last frame was mid-motion. The frame after the motion ends
     /// is the one that puts things exactly where they stop.
     was_animating: bool,
+    /// When the last frame was drawn.
+    drawn_at: std::time::Instant,
     app: A,
 }
 
@@ -273,6 +278,7 @@ pub fn run<A: App + 'static>(app: A, spec: SurfaceSpec) -> Result<()> {
         buttons: 0,
         fingers: Vec::new(),
         was_animating: false,
+        drawn_at: std::time::Instant::now(),
         app,
     };
 
@@ -299,17 +305,23 @@ pub fn run<A: App + 'static>(app: A, spec: SurfaceSpec) -> Result<()> {
     }
 
     while state.running {
-        let wait = if state.app.animating() {
-            Duration::from_millis(16)
+        let wait = if state.was_animating || state.app.animating() {
+            // Never zero: a frame that could not be drawn must not spin.
+            let left = FRAME.saturating_sub(state.drawn_at.elapsed());
+            left.max(Duration::from_millis(1))
         } else {
             Duration::from_millis(500)
         };
         event_loop.dispatch(wait, &mut state)?;
+        // By the clock, not by the wake-up: the compositor hands each buffer
+        // back at once, and that event alone kept this drawing several hundred
+        // frames a second. The frame after the last is the one at rest.
         let animating = state.app.animating();
         if animating || state.was_animating {
-            state.dirty = true;
+            let due = state.drawn_at.elapsed() >= FRAME;
+            state.dirty |= due;
+            state.was_animating = animating || !due;
         }
-        state.was_animating = animating;
         // Never while a button or finger is down: sway 1.10 segfaults when a
         // surface changes layer under its own pointer grab, and a click on
         // the skull is what opens the menu that raises the bar.
@@ -354,7 +366,9 @@ impl<A: App + 'static> State<A> {
         } else {
             canvas.fill(self.app.background());
         }
+        let started = std::time::Instant::now();
         self.app.draw(&mut canvas);
+        log::trace!("drew in {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
 
         // SlotPool hands back the whole slot, which may be larger than this
         // buffer needs — it reuses any slot big enough, and the surface shrinks
@@ -377,6 +391,7 @@ impl<A: App + 'static> State<A> {
         }
         surface.commit();
         self.dirty = false;
+        self.drawn_at = started;
         if !self.drawn {
             self.drawn = true;
             if let Some(time) = crate::since_start() {

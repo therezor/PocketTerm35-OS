@@ -109,6 +109,8 @@ pub struct Model {
     rows: usize,
     grid_rows: usize,
     columns: usize,
+    /// Rows and columns of the launcher's tiles, or `None` for a list.
+    launcher_grid: Option<(usize, usize)>,
     /// Depth of the screen the menu was opened on, when that was not the root:
     /// the picker from R, Power from the power key. Back there means "put me
     /// back where I was", not "show me what is underneath".
@@ -131,6 +133,7 @@ impl Model {
             rows: rows.max(1),
             grid_rows: grid_rows.max(1),
             columns: columns.max(1),
+            launcher_grid: None,
             entry: 1,
         };
         let root = page
@@ -320,6 +323,25 @@ impl Model {
         self.push_dynamic(builtin, title, items);
     }
 
+    /// Lay the launcher out as a grid or a list, the one on the stack too.
+    pub fn set_launcher_grid(&mut self, grid: Option<(usize, usize)>) {
+        self.launcher_grid = grid;
+        for at in 0..self.stack.len() {
+            let Source::Dynamic {
+                builtin: Builtin::Launcher,
+                items,
+            } = &self.stack[at].source
+            else {
+                continue;
+            };
+            let mut list = self.list_for(Builtin::Launcher, self.stack[at].layout, items);
+            if let Some(item) = self.stack[at].list.selected() {
+                list.select_item(item);
+            }
+            self.stack[at].list = list;
+        }
+    }
+
     /// Push a screen built from live data (windows, networks, .desktop files).
     pub fn push_dynamic(
         &mut self,
@@ -362,6 +384,11 @@ impl Model {
                 p.split_once(':').map_or(p, |(_, rest)| rest).to_string()
             })
             .collect();
+        if let Some((rows, columns)) = self.launcher_grid.filter(|_| builtin == Builtin::Launcher) {
+            return ListState::new(labels, rows)
+                .with_columns(columns)
+                .with_keywords(keywords);
+        }
         match layout {
             Layout::Grid => ListState::new(labels, self.grid_rows).with_columns(self.columns),
             // The quick panel is one screenful by design: it never scrolls.

@@ -98,7 +98,8 @@ impl ListState {
     pub fn keep_position(&mut self, from: &ListState) {
         let last = self.visible.len().saturating_sub(1);
         self.selected = from.selected.min(last);
-        self.offset = from.offset.min(self.selected);
+        let offset = from.offset.min(self.selected);
+        self.offset = offset - offset % self.columns;
     }
 
     /// Take another list's search and place, for rows rebuilt while someone
@@ -180,21 +181,26 @@ impl ListState {
         self.offset
     }
 
+    /// The furthest the window scrolls: the last row of tiles at its foot.
+    fn last_offset(&self) -> usize {
+        let lines = self.len().div_ceil(self.columns);
+        lines.saturating_sub(self.rows) * self.columns
+    }
+
     /// Scroll so the drawn window sits at `fraction` of the way down, the
     /// scrollbar's measure, and keep the cursor inside it. True if it moved.
     pub fn scroll_to(&mut self, fraction: f32) -> bool {
-        let page = self.page();
-        let total = self.len();
-        if total <= page {
+        let last = self.last_offset();
+        if last == 0 {
             return false;
         }
-        let span = total - page;
-        let offset = (fraction.clamp(0.0, 1.0) * span as f32).round() as usize;
         // A grid scrolls by whole rows of tiles.
-        let offset = offset - offset % self.columns;
+        let lines = (last / self.columns) as f32;
+        let offset = (fraction.clamp(0.0, 1.0) * lines).round() as usize * self.columns;
+        let end = (offset + self.page()).min(self.len());
         let before = (self.offset, self.selected);
         self.offset = offset;
-        self.selected = self.selected.clamp(offset, offset + page - 1);
+        self.selected = self.selected.clamp(offset, end - 1);
         before != (self.offset, self.selected)
     }
 
@@ -204,12 +210,8 @@ impl ListState {
     /// Measured from `offset`, not from `selected`: `selected` indexes the
     /// unfiltered item list and means nothing once a search narrows it.
     pub fn scroll_progress(&self) -> Option<f32> {
-        let total = self.len();
-        let rows = self.page();
-        if total <= rows {
-            return None;
-        }
-        Some(self.offset as f32 / (total - rows) as f32)
+        let last = self.last_offset();
+        (last > 0).then_some(self.offset as f32 / last as f32)
     }
 
     pub fn handle(&mut self, key: &Key) -> Outcome {
@@ -292,6 +294,14 @@ impl ListState {
             return Outcome::Nothing;
         }
         let last = self.visible.len() as isize - 1;
+        // Up from the top row of tiles, or down from the last, stays put.
+        let line = |at: isize| at / self.columns as isize;
+        if self.columns > 1 && delta.abs() == self.columns as isize {
+            let from = line(self.selected as isize);
+            if (delta < 0 && from == 0) || (delta > 0 && from == line(last)) {
+                return Outcome::Nothing;
+            }
+        }
         // A list wraps at the ends. A grid clamps: wrapping a 2D cursor sends it
         // somewhere the eye did not follow.
         let wraps = self.columns == 1 && delta.abs() == 1;
@@ -364,6 +374,41 @@ pub fn score(hay: &str, needle: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grid_scrolls_by_whole_rows_and_reaches_its_last_one() {
+        let labels = (0..22).map(|i| format!("App {i}")).collect();
+        let mut list = ListState::new(labels, 3).with_columns(4);
+        list.scroll_to(1.0);
+        assert_eq!(list.offset(), 12);
+        assert_eq!(list.window().last().unwrap().0, 21);
+        assert_eq!(list.scroll_progress(), Some(1.0));
+        list.scroll_to(0.5);
+        assert_eq!(list.offset() % 4, 0);
+
+        // Rebuilt shorter: still on a row boundary.
+        list.scroll_to(1.0);
+        let mut shorter =
+            ListState::new((0..12).map(|i| i.to_string()).collect(), 3).with_columns(4);
+        shorter.keep_position(&list);
+        assert_eq!(shorter.offset() % 4, 0);
+    }
+
+    #[test]
+    fn up_and_down_stay_put_at_the_ends_of_a_grid() {
+        let labels = (0..10).map(|i| format!("App {i}")).collect();
+        let mut list = ListState::new(labels, 3).with_columns(4);
+        let (up, down) = (Key::new(sym::UP), Key::new(sym::DOWN));
+        list.select_item(2);
+        list.handle(&up);
+        assert_eq!(list.selected(), Some(2));
+        list.select_item(7);
+        list.handle(&down);
+        assert_eq!(list.selected(), Some(9), "a short last row takes its last");
+        list.select_item(8);
+        list.handle(&down);
+        assert_eq!(list.selected(), Some(8));
+    }
 
     #[test]
     fn the_scrollbar_moves_the_window_and_the_cursor_stays_in_it() {
@@ -623,8 +668,8 @@ mod tests {
         }
         assert_eq!(
             grid.selected(),
-            Some(0),
-            "a grid clamps instead of wrapping"
+            Some(2),
+            "a grid stops at its top row, in the same column"
         );
     }
 

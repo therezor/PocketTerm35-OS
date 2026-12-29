@@ -6,6 +6,7 @@ use pt35_common::theme::Theme;
 use pt35_ui::canvas::Canvas;
 use pt35_ui::font::Font;
 use pt35_ui::layer::{self, App, SurfaceSpec};
+use pt35_ui::widgets::{self, Rect};
 use std::time::Duration;
 
 use crate::segments;
@@ -84,11 +85,28 @@ impl Bar {
         }
     }
 
+    /// What is behind a slot: lit and underlined in front, outlined under the
+    /// switcher's cursor, nothing otherwise. The app icons carry the colour.
+    fn ground(&self, canvas: &mut Canvas, x: i32, width: i32, state: Slot) {
+        let c = &self.theme.color;
+        let height = canvas.height as i32;
+        let slot = Rect::new(x, 3, width, height - 8);
+        let radius = self.theme.menu.radius_small();
+        match state {
+            Slot::Idle => {}
+            Slot::Hover => {
+                widgets::fill(canvas, slot, radius, c.accent);
+                widgets::fill(canvas, slot.inset(2), radius - radius.min(2), c.background);
+            }
+            Slot::Front => {
+                widgets::fill(canvas, slot, radius, c.lit());
+                let line = Rect::new(x + 7, height - 4, width - 14, 3);
+                widgets::fill(canvas, line, 1, c.accent);
+            }
+        }
+    }
+
     /// One dock slot: icon, then the app's name while there is room for it.
-    ///
-    /// Filled when it has focus, outlined when it does not. A name is what makes
-    /// this a taskbar rather than a row of coloured squares, so it is drawn
-    /// whenever the width allows.
     #[allow(clippy::too_many_arguments)]
     fn slot(
         &mut self,
@@ -96,52 +114,22 @@ impl Bar {
         x: i32,
         app: &str,
         icon: &str,
-        focused: bool,
+        state: Slot,
         id: i64,
         slot: segments::Slot,
     ) -> i32 {
         let size = self.theme.font.size_bar;
-        let centre = canvas.height as i32 / 2;
-        let box_h = (canvas.height as i32 - 8).max(18);
+        let centre = canvas.height as i32 / 2 - 1;
         let icon_size = self.icon_size(canvas);
         let has_icon = !icon.is_empty() && self.icons.get(icon, icon_size).is_some();
-        let radius = self.theme.menu.radius;
         let width = slot.width;
-        let y = centre - box_h / 2;
-
-        if focused {
-            canvas.rounded_rect(
-                x,
-                y,
-                width as u32,
-                box_h as u32,
-                radius,
-                self.theme.color.accent,
-            );
+        self.ground(canvas, x, width, state);
+        let ink = if state == Slot::Front {
+            self.theme.color.foreground
         } else {
-            canvas.rounded_rect(
-                x,
-                y,
-                width as u32,
-                box_h as u32,
-                radius,
-                self.theme.color.border,
-            );
-            canvas.rounded_rect(
-                x + 1,
-                y + 1,
-                (width - 2) as u32,
-                (box_h - 2) as u32,
-                radius,
-                self.theme.color.background,
-            );
-        }
-        let ink = if focused {
-            self.theme.color.accent_fg
-        } else {
-            self.theme.color.muted
+            self.theme.color.soft()
         };
-        let baseline = centre + (size * 0.36) as i32;
+        let baseline = widgets::baseline(centre, size);
         self.hits.push((x, x + width, Action::Focus(id)));
 
         // No room for a name. An icon stands in; without one, two letters do.
@@ -172,47 +160,29 @@ impl Bar {
     }
 
     fn icon_size(&self, canvas: &Canvas) -> u32 {
-        ((canvas.height as i32 - 8).max(18) - 6).max(12) as u32
+        (canvas.height as i32 - 14).max(12) as u32
     }
+}
 
-    fn button(
-        &mut self,
-        canvas: &mut Canvas,
-        x: i32,
-        glyph: &str,
-        fill: pt35_common::theme::Rgb,
-        ink: pt35_common::theme::Rgb,
-        action: Action,
-    ) -> i32 {
-        let size = self.theme.font.size_bar;
-        let centre = canvas.height as i32 / 2;
-        let height = (canvas.height as i32 - 8).max(18);
-        let width = (self.mono.measure(glyph, size) as i32 + 16).max(height);
-        canvas.rounded_rect(
-            x,
-            centre - height / 2,
-            width as u32,
-            height as u32,
-            self.theme.menu.radius,
-            fill,
-        );
-        let baseline = centre + (size * 0.36) as i32;
-        let text_x = x + (width - self.mono.measure(glyph, size) as i32) / 2;
-        self.mono.draw(canvas, glyph, text_x, baseline, size, ink);
-        self.hits.push((x, x + width, action));
-        x + width
-    }
+/// How a slot on the dock is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Front,
+    Hover,
+    Idle,
 }
 
 /// The switcher's cursor on its Launcher card. No sway container has id 0.
 const LAUNCHER_HOVER: i64 = 0;
 
 /// Space between two dock slots.
-const SLOT_GAP: i32 = 6;
+const SLOT_GAP: i32 = 4;
 /// Inset from a slot's edge to its contents.
-const SLOT_PAD: i32 = 6;
+const SLOT_PAD: i32 = 8;
 /// Between a slot's icon and its name.
-const ICON_GAP: i32 = 5;
+const ICON_GAP: i32 = 6;
+/// The menu button and the close button.
+const BUTTON_W: i32 = 34;
 
 fn now(theme: &Theme) -> String {
     chrono::Local::now()
@@ -295,53 +265,34 @@ impl App for Bar {
         let status = self.feed.get();
         let size = self.theme.font.size_bar;
         let pad = self.theme.bar.padding_x as i32;
-        let baseline = (canvas.height as f32 / 2.0 + size * 0.36).round() as i32;
-        let centre = canvas.height as i32 / 2;
+        let centre = canvas.height as i32 / 2 - 1;
+        let baseline = widgets::baseline(centre, size);
+        let c = self.theme.color.clone();
         self.hits.clear();
 
-        canvas.rect(
-            0,
-            canvas.height as i32 - 1,
-            canvas.width,
-            1,
-            self.theme.color.border,
-        );
+        // The menu runs on from the bar. An app does not.
+        if !status.as_ref().is_some_and(|s| s.menu_open) {
+            let line = canvas.height as i32 - 1;
+            canvas.rect(0, line, canvas.width, 1, c.border);
+        }
 
         // The launcher is the window underneath every other one, so its slot
-        // behaves like theirs: filled while it is in front, outlined when not.
+        // behaves like theirs.
         let launcher_up = status
             .as_ref()
             .is_some_and(|s| s.menu_open && s.launcher_active);
-        let (fill, ink) = if launcher_up {
-            (self.theme.color.accent, self.theme.color.accent_fg)
-        } else {
-            (self.theme.color.border, self.theme.color.muted)
+        let hover = status.as_ref().and_then(|s| s.switcher_hover);
+        let state = match (launcher_up, hover) {
+            (true, _) => Slot::Front,
+            (false, Some(LAUNCHER_HOVER)) => Slot::Hover,
+            _ => Slot::Idle,
         };
         let start = pad / 2;
-        let mut x = self.button(canvas, start, "", fill, ink, Action::Menu);
-        if !launcher_up {
-            // Outlined like an unfocused slot: border, then the bar behind.
-            let height = (canvas.height as i32 - 8).max(18);
-            canvas.rounded_rect(
-                start + 1,
-                centre - height / 2 + 1,
-                (x - start - 2) as u32,
-                (height - 2) as u32,
-                self.theme.menu.radius,
-                self.theme.color.background,
-            );
-        }
-        if status.as_ref().and_then(|s| s.switcher_hover) == Some(LAUNCHER_HOVER) && !launcher_up {
-            let height = (canvas.height as i32 - 8).max(18);
-            let (top, w) = (centre - height / 2, x - start);
-            let accent = self.theme.color.accent;
-            canvas.rect(start, top, w as u32, 2, accent);
-            canvas.rect(start, top + height - 2, w as u32, 2, accent);
-            canvas.rect(start, top, 2, height as u32, accent);
-            canvas.rect(start + w - 2, top, 2, height as u32, accent);
-        }
+        self.ground(canvas, start, BUTTON_W, state);
+        self.hits.push((0, start + BUTTON_W, Action::Menu));
+        let ink = if launcher_up { c.accent } else { c.soft() };
+        let middle = start + BUTTON_W / 2;
         // Drawn, not typed: an `=` in a mono face reads as maths, not a menu.
-        let middle = x - (canvas.height as i32 - 8) / 2;
         if self.theme.bar.menu_icon == "bars" {
             for row in [-5, 0, 5] {
                 canvas.rect(middle - 7, centre + row - 1, 14, 2, ink);
@@ -349,7 +300,7 @@ impl App for Bar {
         } else {
             pt35_ui::pixel::draw_centred(canvas, pt35_ui::pixel::SKULL, middle, centre, 1, ink);
         }
-        x += 8;
+        let mut x = start + BUTTON_W + 8;
 
         // Right side first, so the dock knows how much room it has left. No
         // close button with nothing to close: a red x over the desktop reads
@@ -357,19 +308,15 @@ impl App for Bar {
         let focused = status
             .as_ref()
             .is_some_and(|s| !s.menu_open && s.windows.iter().any(|w| w.focused));
-        let close_w = (self.mono.measure("x", size) as i32 + 16).max(canvas.height as i32 - 8);
-        let close_x = canvas.width as i32 - close_w - pad / 2;
         let mut right = canvas.width as i32 - pad / 2;
         if focused {
-            self.button(
-                canvas,
-                close_x,
-                "x",
-                self.theme.color.critical,
-                self.theme.color.background,
-                Action::Close,
-            );
-            right = close_x - pad;
+            let left = right - BUTTON_W;
+            let button = Rect::new(left, 3, BUTTON_W, canvas.height as i32 - 8);
+            let wash = c.background.mix(c.critical, 56);
+            widgets::fill(canvas, button, self.theme.menu.radius_small(), wash);
+            widgets::cross(canvas, left + BUTTON_W / 2, centre, 9, c.critical);
+            self.hits.push((left, canvas.width as i32, Action::Close));
+            right = left - pad;
         }
         for segment in segments::right(status.as_ref(), &self.theme, &self.clock)
             .into_iter()
@@ -438,29 +385,26 @@ impl App for Bar {
         // answer a key binding ever gets: `pt35ctl volume +5` from a binding
         // writes its error to a stderr nobody reads.
         if let Some(toast) = self.feed.toast() {
-            let colour = if toast.urgency >= 2 {
-                self.theme.color.critical
+            let tone = if toast.urgency >= 2 {
+                c.critical
             } else {
-                self.theme.color.accent
+                c.accent
             };
-            // A filled pill over the dock, in bold and a size up: the only
-            // answer a button press gets must not be missed.
-            let height = (canvas.height as i32 - 8).max(18);
-            let width = (right - x - 8).max(0);
-            canvas.rounded_rect(
-                x,
-                centre - height / 2,
-                width as u32,
-                height as u32,
-                self.theme.menu.radius,
-                colour,
-            );
+            // The bar lit in the message's tone, in bold and a size up: the
+            // only answer a button press gets must not be missed.
+            let strip = Rect::new(x, 3, (right - x - 8).max(0), canvas.height as i32 - 4);
+            let radius = self.theme.menu.radius_small();
+            widgets::fill(canvas, strip, radius, tone);
+            let face = Rect::new(strip.x, strip.y, strip.w, strip.h - 3);
+            widgets::fill(canvas, face, radius, c.background.mix(tone, 70));
+            canvas.circle(x + 14, centre, 4, tone);
             let big = size * 1.1;
-            let room = (width - 16).max(0) as u32;
-            let text = self.bold.elide(&toast.text, big, room);
-            let baseline = centre + (big * 0.36) as i32;
+            let text = self
+                .bold
+                .elide(&toast.text, big, (strip.w - 36).max(0) as u32);
+            let baseline = widgets::baseline(centre, big);
             self.bold
-                .draw(canvas, &text, x + 8, baseline, big, colour.ink());
+                .draw(canvas, &text, x + 26, baseline, big, c.foreground);
             return;
         }
 
@@ -528,7 +472,6 @@ impl App for Bar {
         for (((window, name), icon), slot) in
             status.windows.iter().zip(&names).zip(&icons).zip(slots)
         {
-            let start = x;
             // With a screen over it (the switcher from Select), the app you
             // came from is still the one in front.
             // With the launcher in front, no app is.
@@ -538,31 +481,29 @@ impl App for Bar {
                     || (status.menu_open
                         && window.workspace == status.workspace
                         && !window.floating));
-            x = self.slot(canvas, x, name, icon, front, window.id, slot);
             // The switcher's cursor, shown on the taskbar too: the strip and
             // the dock are the same list in the same order.
-            if status.switcher_hover == Some(window.id) && !front {
-                let height = (canvas.height as i32 - 8).max(18);
-                let (top, w) = (centre - height / 2, slot.width);
-                let accent = self.theme.color.accent;
-                canvas.rect(start, top, w as u32, 2, accent);
-                canvas.rect(start, top + height - 2, w as u32, 2, accent);
-                canvas.rect(start, top, 2, height as u32, accent);
-                canvas.rect(start + w - 2, top, 2, height as u32, accent);
-            }
+            let state = match front {
+                true => Slot::Front,
+                false if hover == Some(window.id) => Slot::Hover,
+                false => Slot::Idle,
+            };
+            x = self.slot(canvas, x, name, icon, state, window.id, slot);
         }
     }
 }
 
 pub fn run() -> Result<()> {
     let theme: Theme = pt35_common::load_theme();
-    let font = Font::load(&theme.font.family)?;
-    let mono = Font::load(&theme.font.family_mono).or_else(|_| Font::load(&theme.font.family))?;
+    let f = &theme.font;
+    let font = Font::load_first(&[&f.family])?;
+    // The clock and the readouts, which have to read from arm's length.
+    let mono = Font::load_first(&[&f.family_mono_bold, "DejaVu Sans Mono Bold", &f.family])?;
+    let bold = Font::load_first(&[&f.family_bold, "DejaVu Sans Bold", &f.family])?;
     let feed = StatusFeed::default();
     feed.spawn();
 
     let height = theme.bar.height;
-    let bold = Font::load(&theme.font.family_bold).or_else(|_| Font::load(&theme.font.family))?;
     layer::run(
         Bar::new(theme, font, mono, bold, feed),
         SurfaceSpec::bar(height),

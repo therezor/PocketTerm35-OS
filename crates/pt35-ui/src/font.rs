@@ -18,6 +18,9 @@ use crate::canvas::Canvas;
 
 pub struct Font {
     inner: FontVec,
+    /// DejaVu, for a letter the face does not have. Read when the first one
+    /// turns up, so a menu with none never opens the file.
+    fallback: Option<Option<FontVec>>,
     /// Rasterised glyphs, keyed by (char, size in 1/10 px). The shell redraws
     /// the same few strings constantly, so caching is most of the speed.
     cache: HashMap<(char, u32), Glyph>,
@@ -73,6 +76,9 @@ impl Glyph {
     }
 }
 
+/// On every Raspberry Pi OS image, and a dependency of the package.
+const LAST_RESORT: &str = "DejaVu Sans";
+
 /// Where a family name might live on Raspberry Pi OS / Debian.
 pub fn candidates(family: &str) -> Vec<PathBuf> {
     let slug: String = family.chars().filter(|c| !c.is_whitespace()).collect();
@@ -86,18 +92,20 @@ pub fn candidates(family: &str) -> Vec<PathBuf> {
     if let Some(explicit) = std::env::var_os("PT35_FONT") {
         paths.push(PathBuf::from(explicit));
     }
-    for dir in [
+    let shipped = pt35_common::paths::share_dir().join("fonts");
+    let system = [
         "/usr/share/fonts/truetype/dejavu",
         "/usr/share/fonts/truetype/liberation",
         "/usr/share/fonts/truetype/noto",
         "/usr/share/fonts/TTF",
         "/System/Library/Fonts/Supplemental",
-    ] {
-        paths.push(PathBuf::from(dir).join(format!("{slug}.ttf")));
+    ];
+    for dir in std::iter::once(shipped).chain(system.map(PathBuf::from)) {
+        paths.push(dir.join(format!("{slug}.ttf")));
         if let Some(styled) = &styled {
-            paths.push(PathBuf::from(dir).join(format!("{styled}.ttf")));
+            paths.push(dir.join(format!("{styled}.ttf")));
         }
-        paths.push(PathBuf::from(dir).join(format!("{slug}-Regular.ttf")));
+        paths.push(dir.join(format!("{slug}-Regular.ttf")));
     }
     paths
 }
@@ -114,10 +122,7 @@ impl Font {
             let inner = FontVec::try_from_vec(bytes)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
             log::debug!("font {family:?} from {}", path.display());
-            return Ok(Self {
-                inner,
-                cache: HashMap::new(),
-            });
+            return Ok(Self::new(inner));
         }
         Err(anyhow::anyhow!(
             "no font file for {family:?}; tried: {}",
@@ -132,18 +137,43 @@ impl Font {
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
         let inner = FontVec::try_from_vec(bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(Self {
+        Ok(Self::new(inner))
+    }
+
+    fn new(inner: FontVec) -> Self {
+        Self {
             inner,
+            fallback: None,
             cache: HashMap::new(),
-        })
+        }
+    }
+
+    /// The first of `families` that loads, else DejaVu Sans. A missing bold or
+    /// mono face is not worth failing over: another one reads.
+    pub fn load_first(families: &[&str]) -> Result<Self> {
+        families
+            .iter()
+            .find_map(|family| Self::load(family).ok())
+            .map_or_else(|| Self::load(LAST_RESORT), Ok)
     }
 
     fn glyph(&mut self, ch: char, size: f32) -> &Glyph {
         let key = (ch, (size * 10.0) as u32);
-        let font = &self.inner;
-        self.cache
-            .entry(key)
-            .or_insert_with(|| Glyph::rasterise(font, ch, size))
+        let (font, fallback) = (&self.inner, &mut self.fallback);
+        self.cache.entry(key).or_insert_with(|| {
+            if font.glyph_id(ch).0 == 0 {
+                let spare = fallback.get_or_insert_with(|| {
+                    candidates(LAST_RESORT)
+                        .iter()
+                        .find_map(|path| std::fs::read(path).ok())
+                        .and_then(|bytes| FontVec::try_from_vec(bytes).ok())
+                });
+                if let Some(spare) = spare.as_ref().filter(|f| f.glyph_id(ch).0 != 0) {
+                    return Glyph::rasterise(spare, ch, size);
+                }
+            }
+            Glyph::rasterise(font, ch, size)
+        })
     }
 
     /// Width in pixels of `text` at `size`.
@@ -233,6 +263,22 @@ impl Font {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_faces_load_and_have_every_mark_the_shell_draws() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        for file in [
+            "Inter-Regular.ttf",
+            "Inter-SemiBold.ttf",
+            "JetBrainsMono-Regular.ttf",
+            "JetBrainsMono-Bold.ttf",
+        ] {
+            let font = Font::from_bytes(std::fs::read(dir.join(file)).unwrap()).unwrap();
+            for ch in "Aé…←→↑↓Жї%/-".chars() {
+                assert_ne!(font.inner.glyph_id(ch).0, 0, "{file} has no {ch}");
+            }
+        }
+    }
 
     /// Any real TTF on the host will do; skip when the box has none.
     fn test_font() -> Option<Font> {

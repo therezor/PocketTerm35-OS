@@ -67,7 +67,91 @@ pub struct Colors {
     pub critical: Rgb,
     pub ok: Rgb,
     pub border: Rgb,
+    /// Two more hues for icon squares. The other four are the accent, X's
+    /// cyan, `warning` and `critical`.
+    pub violet: Rgb,
+    pub orange: Rgb,
 }
+
+impl Colors {
+    /// Labels that are not selected: softer than `foreground`, clearer than
+    /// `muted`.
+    pub fn soft(&self) -> Rgb {
+        self.muted.mix(self.foreground, 150)
+    }
+
+    /// The outline of a selected card.
+    pub fn edge(&self) -> Rgb {
+        self.background_alt.mix(self.foreground, 90)
+    }
+
+    /// The fill of what is selected.
+    pub fn lit(&self) -> Rgb {
+        self.background_alt.mix(self.foreground, 16)
+    }
+
+    /// The colour of a row's icon square, the same for an icon on every
+    /// screen. Common icons have one picked so neighbours differ, the rest
+    /// hash.
+    pub fn icon_tint(&self, icon: &str) -> Rgb {
+        let tints = [
+            self.accent,
+            self.button_x,
+            self.warning,
+            self.critical,
+            self.violet,
+            self.orange,
+        ];
+        let index = ICON_TINTS
+            .iter()
+            .find(|(prefix, _)| icon.starts_with(prefix))
+            .map(|(_, index)| *index)
+            .unwrap_or_else(|| {
+                icon.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+                    (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+                }) as usize
+            });
+        tints[index % tints.len()]
+    }
+}
+
+/// Icon name prefixes, and which of [`Colors::icon_tint`]'s hues they get.
+const ICON_TINTS: &[(&str, usize)] = &[
+    ("network-wired", 5),
+    ("network-", 1),
+    ("bluetooth", 4),
+    ("audio-", 3),
+    ("display-brightness", 2),
+    ("input-touchpad", 0),
+    ("input-", 5),
+    ("preferences-desktop-", 4),
+    ("preferences-system-time", 1),
+    ("preferences-system-windows", 1),
+    ("preferences-system", 0),
+    ("focus-top-bar", 2),
+    ("application-menu", 5),
+    ("applications-all", 5),
+    ("cpu", 3),
+    ("utilities-system-monitor", 0),
+    ("help-about", 1),
+    ("camera-photo", 2),
+    ("view-refresh", 0),
+    ("view-app-grid", 0),
+    ("view-list-ordered", 2),
+    ("video-display", 2),
+    ("system-lock-screen", 4),
+    ("system-", 3),
+    ("weather-clear-night", 1),
+    ("desktop-effects", 2),
+    ("pt35-skull", 0),
+    ("memory", 4),
+    ("drive-", 5),
+    ("temp", 3),
+    ("clock", 2),
+    ("power-profile-power-saver", 0),
+    ("power-profile-balanced", 1),
+    ("power-profile-performance", 5),
+];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -85,6 +169,8 @@ pub struct Fonts {
     pub size_menu: f32,
     pub size_title: f32,
     pub size_hint: f32,
+    /// An app's name under its tile.
+    pub size_tile: f32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -140,6 +226,12 @@ pub struct Menu {
     pub hint_height: u32,
     /// Corner radius of the selection pill and the grid tiles.
     pub radius: u32,
+    /// The launcher: a grid of app tiles, or a list of rows.
+    pub launcher: LauncherLayout,
+    /// Tiles across the launcher's grid, and the least height of one: as many
+    /// rows as fit are shown, grown to fill the screen.
+    pub launcher_columns: u32,
+    pub launcher_tile_height: u32,
     /// Grid layout: how many tiles across, how tall each one is, and the gap.
     pub columns: u32,
     pub tile_height: u32,
@@ -147,6 +239,26 @@ pub struct Menu {
     /// Width of the list's scrollbar. It is a target too: a click on the
     /// track jumps there and a drag moves the list.
     pub scrollbar_width: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LauncherLayout {
+    #[default]
+    Grid,
+    List,
+}
+
+impl Menu {
+    /// Cards and tiles: rounder than a row.
+    pub fn radius_large(&self) -> u32 {
+        self.radius * 3 / 2
+    }
+
+    /// Key pills and other small things.
+    pub fn radius_small(&self) -> u32 {
+        self.radius * 5 / 8
+    }
 }
 
 pub const ANIMATIONS_DEFAULT: u8 = 3;
@@ -238,7 +350,7 @@ impl Default for IconTheme {
         Self {
             theme: "Papirus-Dark".into(),
             size_bar: 18,
-            size_tile: 32,
+            size_tile: 40,
         }
     }
 }
@@ -261,6 +373,24 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 impl Rgb {
     pub const fn to_argb8888(self) -> u32 {
         0xff00_0000 | ((self.0 as u32) << 16) | ((self.1 as u32) << 8) | self.2 as u32
+    }
+
+    /// This colour with `amount` parts in 255 of `other` over it.
+    pub const fn mix(self, other: Rgb, amount: u8) -> Rgb {
+        const fn channel(a: u8, b: u8, t: u32) -> u8 {
+            ((a as u32 * (255 - t) + b as u32 * t + 127) / 255) as u8
+        }
+        let t = amount as u32;
+        Rgb(
+            channel(self.0, other.0, t),
+            channel(self.1, other.1, t),
+            channel(self.2, other.2, t),
+        )
+    }
+
+    /// The darker edge under a raised thing that makes it stand up.
+    pub const fn foot(self) -> Rgb {
+        self.mix(Rgb(0, 0, 0), 80)
     }
 
     /// WCAG relative luminance, 0 for black and 1 for white.
@@ -332,7 +462,7 @@ impl Default for Colors {
             button_x: Rgb(0x5f, 0xd0, 0xe8),
             button_y: Rgb(0xe8, 0xc4, 0x68),
             button_neutral: Rgb(0x25, 0x42, 0x36),
-            background_alt: Rgb(0x12, 0x1f, 0x1a),
+            background_alt: Rgb(0x14, 0x23, 0x1d),
             foreground: Rgb(0xdc, 0xf3, 0xe5),
             muted: Rgb(0x7a, 0xa4, 0x8e),
             accent: Rgb(0x3d, 0xdc, 0x97),
@@ -341,6 +471,8 @@ impl Default for Colors {
             critical: Rgb(0xef, 0x6b, 0x73),
             ok: Rgb(0x3d, 0xdc, 0x97),
             border: Rgb(0x25, 0x42, 0x36),
+            violet: Rgb(0xb4, 0x8e, 0xf0),
+            orange: Rgb(0xf0, 0xa3, 0x5e),
         }
     }
 }
@@ -348,15 +480,16 @@ impl Default for Colors {
 impl Default for Fonts {
     fn default() -> Self {
         Self {
-            family: "DejaVu Sans".into(),
-            family_bold: "DejaVu Sans Bold".into(),
-            family_mono: "DejaVu Sans Mono".into(),
-            family_mono_bold: "DejaVu Sans Mono Bold".into(),
-            tracking: 1.0,
+            family: "Inter".into(),
+            family_bold: "Inter SemiBold".into(),
+            family_mono: "JetBrains Mono".into(),
+            family_mono_bold: "JetBrains Mono Bold".into(),
+            tracking: 0.0,
             size_bar: 15.0,
-            size_menu: 23.0,
-            size_title: 24.0,
+            size_menu: 21.0,
+            size_title: 20.0,
             size_hint: 16.0,
+            size_tile: 15.0,
         }
     }
 }
@@ -384,20 +517,23 @@ impl Default for Menu {
             rows_visible: 7,
             row_height: 50,
             padding_x: 14,
-            show_numbers: true,
+            show_numbers: false,
             filter_hint: "type to search".into(),
             recents: 5,
             show_desktop_entries: true,
             animations: ANIMATIONS_DEFAULT,
             type_to_search: true,
             window_previews: true,
-            header_height: 46,
-            hint_height: 46,
-            radius: 2,
+            header_height: 36,
+            hint_height: 44,
+            radius: 8,
+            launcher: LauncherLayout::Grid,
+            launcher_columns: 4,
+            launcher_tile_height: 112,
             columns: 3,
             tile_height: 86,
             gap: 10,
-            scrollbar_width: 8,
+            scrollbar_width: 4,
         }
     }
 }
@@ -431,6 +567,28 @@ mod tests {
         assert_eq!(Rgb(0x3d, 0xdc, 0x97).ink(), Rgb(0x0a, 0x0e, 0x0c));
         assert_eq!(Rgb(0x1f, 0x3a, 0x80).ink(), Rgb(0xf7, 0xf7, 0xf2));
         assert_eq!(Rgb(0x0a, 0x13, 0x10).to_string(), "#0a1310");
+    }
+
+    #[test]
+    fn a_mix_runs_from_one_colour_to_the_other() {
+        let (a, b) = (Rgb(0, 100, 255), Rgb(255, 0, 5));
+        assert_eq!(a.mix(b, 0), a);
+        assert_eq!(a.mix(b, 255), b);
+        assert_eq!(Rgb(200, 200, 200).foot(), Rgb(137, 137, 137));
+    }
+
+    #[test]
+    fn an_icon_keeps_its_tint_and_wifi_has_one_at_every_strength() {
+        let c = Colors::default();
+        assert_eq!(
+            c.icon_tint("network-wireless-signal-weak"),
+            c.icon_tint("network-wireless")
+        );
+        assert_ne!(
+            c.icon_tint("network-wired"),
+            c.icon_tint("network-wireless")
+        );
+        assert_eq!(c.icon_tint("made-up"), c.icon_tint("made-up"));
     }
 
     #[test]

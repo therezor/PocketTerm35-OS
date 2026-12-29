@@ -12,10 +12,11 @@ use pt35_ui::canvas::Canvas;
 use pt35_ui::font::Font;
 use pt35_ui::keys::{Key, Mode};
 use pt35_ui::layer::{self, App, SurfaceSpec};
+use pt35_ui::widgets::{self, Rect};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use crate::model::{Model, Step};
+use crate::model::{Model, Row, Step};
 use crate::{exec, providers};
 
 /// One entry in the bottom legend. The pill is coloured like the physical
@@ -52,7 +53,18 @@ struct Popup {
 const POPUP_ROW: i32 = 40;
 
 /// How far left of the drawn scrollbar still counts as on it.
-const SCROLLBAR_SLOP: i32 = 12;
+const SCROLLBAR_SLOP: i32 = 16;
+/// The tinted square behind a row's icon, and the icon in it.
+const ROW_BADGE: i32 = 36;
+const ROW_ICON: u32 = 22;
+/// The launcher's side column.
+const DOCK_W: i32 = 104;
+/// From the end of one name in the header's path to the start of the next.
+const CRUMB_GAP: i32 = 24;
+/// Between a key in the legend and what it does.
+const HINT_GAP: i32 = 8;
+/// The header's search field.
+const SEARCH_W: i32 = 260;
 /// How many of those ticks go by between reads of the daemon.
 const POLL_TICKS: u8 = 4;
 
@@ -222,7 +234,6 @@ pub struct Menu {
     mono: Font,
     /// For the things you press. Regular text at 16px on this panel is thin.
     bold: Font,
-    mono_bold: Font,
     model: Model,
     status: Option<pt35_common::ipc::Status>,
     icons: pt35_ui::icon::Icons,
@@ -329,8 +340,8 @@ struct Motion {
     spans: Option<(Duration, Duration)>,
     screen: (usize, String),
     entered: std::time::Instant,
-    from: Option<i32>,
-    to: Option<i32>,
+    from: Option<(i32, i32)>,
+    to: Option<(i32, i32)>,
     moved: std::time::Instant,
 }
 
@@ -379,8 +390,14 @@ impl Motion {
         ((1.0 - ease(self.entered.elapsed(), settle)) * ENTER_RISE) as i32
     }
 
-    /// Where to draw the selection on its way to `target`.
+    /// Where to draw the selection on its way to `target`, down a list or
+    /// along a strip.
     fn glide(&mut self, target: i32) -> i32 {
+        self.glide_to((0, target)).1
+    }
+
+    /// The same across a grid.
+    fn glide_to(&mut self, target: (i32, i32)) -> (i32, i32) {
         if self.spans.is_none() {
             return target;
         }
@@ -392,11 +409,12 @@ impl Motion {
         self.current().unwrap_or(target)
     }
 
-    fn current(&self) -> Option<i32> {
+    fn current(&self) -> Option<(i32, i32)> {
         let (from, to) = (self.from?, self.to?);
         let (glide, _) = self.spans?;
         let k = ease(self.moved.elapsed(), glide);
-        Some(from + ((to - from) as f32 * k) as i32)
+        let step = |from: i32, to: i32| from + ((to - from) as f32 * k) as i32;
+        Some((step(from.0, to.0), step(from.1, to.1)))
     }
 
     fn busy(&self) -> bool {
@@ -407,14 +425,7 @@ impl Motion {
 }
 
 impl Menu {
-    pub fn new(
-        theme: Theme,
-        font: Font,
-        mono: Font,
-        bold: Font,
-        mono_bold: Font,
-        model: Model,
-    ) -> Self {
+    pub fn new(theme: Theme, font: Font, mono: Font, bold: Font, model: Model) -> Self {
         let status = crate::live::status();
         // With the pt35 firmware the face buttons are F-keys, so a letter is
         // a letter: typing never presses a button.
@@ -429,7 +440,6 @@ impl Menu {
             font,
             mono,
             bold,
-            mono_bold,
             model,
             windows: status.as_ref().map(|s| s.windows.len()).unwrap_or(0),
             // No daemon is no desktop: the menu has to be closable then, or it
@@ -546,47 +556,34 @@ impl Menu {
         let Some(mut popup) = self.popup.take() else {
             return;
         };
-        let theme = self.theme.clone();
-        let size = theme.font.size_hint;
+        let c = self.theme.color.clone();
+        let radius = self.theme.menu.radius;
+        let size = self.theme.font.size_hint;
         let pad = 14;
         let mut widest = 0;
         for (label, _) in &popup.items {
-            widest = widest.max(self.font.measure(label, size) as i32);
+            widest = widest.max(self.bold.measure(label, size) as i32);
         }
-        let width = widest + pad * 2;
-        let width = width.max(140);
-        let height = POPUP_ROW * popup.items.len() as i32;
+        let width = (widest + pad * 2 + 8).max(150);
+        let height = POPUP_ROW * popup.items.len() as i32 + 8 + widgets::LIFT;
         let x = popup.x.min(canvas.width as i32 - width - 2).max(2);
         let y = popup.y.min(canvas.height as i32 - height - 2).max(2);
-        let radius = theme.menu.radius;
-        canvas.rounded_rect(
-            x - 1,
-            y - 1,
-            (width + 2) as u32,
-            (height + 2) as u32,
-            radius,
-            theme.color.accent,
-        );
-        canvas.rounded_rect(
-            x,
-            y,
-            width as u32,
-            height as u32,
-            radius,
-            theme.color.background_alt,
-        );
+        let card = Rect::new(x, y, width, height);
+        widgets::card(canvas, card, radius, c.background_alt, c.edge());
         popup.rects.clear();
         for (i, (label, _)) in popup.items.iter().enumerate() {
-            let top = y + i as i32 * POPUP_ROW;
-            let ink = if i == popup.hot {
-                canvas.rect(x, top, width as u32, POPUP_ROW as u32, theme.color.accent);
-                theme.color.accent_fg
+            let row = Rect::new(x + 4, y + 4 + i as i32 * POPUP_ROW, width - 8, POPUP_ROW);
+            let (face, ink) = if i == popup.hot {
+                widgets::fill(canvas, row, radius - radius.min(2), c.border);
+                (&mut self.bold, c.foreground)
             } else {
-                theme.color.foreground
+                (&mut self.font, c.soft())
             };
-            let baseline = top + (POPUP_ROW as f32 * 0.64) as i32;
-            self.font.draw(canvas, label, x + pad, baseline, size, ink);
-            popup.rects.push((x, top, x + width, top + POPUP_ROW));
+            let baseline = widgets::baseline(row.centre().1, size);
+            face.draw(canvas, label, x + pad, baseline, size, ink);
+            popup
+                .rects
+                .push((row.x, row.y, row.x + row.w, row.y + row.h));
         }
         self.popup = Some(popup);
     }
@@ -837,6 +834,7 @@ impl Menu {
                     self.theme = pt35_common::load_theme();
                     // So a new speed takes effect on this menu too.
                     self.motion.set_speed(self.theme.menu.animations);
+                    self.model.set_launcher_grid(launcher_grid(&self.theme));
                 }
                 // A shell payload is a detached script, so its effect lands after
                 // it has been spawned. Everything else went through the daemon,
@@ -913,144 +911,187 @@ impl Menu {
         }
     }
 
+    /// Where you are: the path, its last name the screen in front and every
+    /// one before it a link. A search takes the right-hand side.
     fn draw_header(&mut self, canvas: &mut Canvas) -> i32 {
         let theme = self.theme.clone();
-        let height = theme.menu.header_height;
+        let c = &theme.color;
+        let height = theme.menu.header_height as i32;
         let pad = theme.menu.padding_x as i32;
-        let track = theme.font.tracking;
-        canvas.rect(0, 0, canvas.width, height, theme.color.background_alt);
-        canvas.rect(0, height as i32 - 2, canvas.width, 2, theme.color.accent);
-
-        let baseline = (height as f32 * 0.64) as i32;
+        let centre = height / 2 + 1;
         let size = theme.font.size_title;
+        let small = theme.font.size_hint;
+        let baseline = widgets::baseline(centre, size);
         self.crumb_hits.clear();
-        // The path is the way back: PT35 is the top screen, and each screen
-        // on the way is a link to itself. Only the one in front is plain.
-        let trail: Vec<String> = self
-            .model
-            .trail()
-            .iter()
-            .map(|t| t.to_uppercase())
-            .collect();
-        let mut x = pad;
-        let start = x;
-        x = self
-            .mono
-            .draw_tracked(canvas, "PT35", x, baseline, size, theme.color.accent, track);
-        if trail.len() > 1 {
-            self.crumb_hits.push((start - 4, x + 4, 1));
-        }
-        let current = trail.last().cloned().unwrap_or_default();
-        if trail.len() <= 1 {
-            self.mono.draw_tracked(
-                canvas,
-                &format!(" // {current}"),
-                x,
-                baseline,
-                size,
-                theme.color.foreground,
-                track,
-            );
-        } else {
-            // The screens between the top and this one, fewest first to go
-            // when the header runs out of room.
-            let room = canvas.width as i32 * 2 / 3;
-            let mut middle: Vec<(usize, String)> = trail[1..trail.len() - 1]
-                .iter()
-                .cloned()
-                .enumerate()
-                .map(|(i, t)| (i + 2, t))
-                .collect();
-            let mut widths: Vec<i32> = Vec::new();
-            for (_, title) in &middle {
-                widths.push(
-                    self.mono
-                        .measure_tracked(&format!(" < {title}"), size, track)
-                        as i32,
-                );
-            }
-            let tail =
-                self.mono
-                    .measure_tracked(&format!(" < {current}"), size, track) as i32;
-            let mut elided = false;
-            while !middle.is_empty() && x + widths.iter().sum::<i32>() + tail > room {
-                middle.remove(0);
-                widths.remove(0);
-                elided = true;
-            }
-            let sep = theme.color.muted;
-            if elided {
-                x = self
-                    .mono
-                    .draw_tracked(canvas, " < ..", x, baseline, size, sep, track);
-            }
-            for (depth, title) in middle {
-                x = self
-                    .mono
-                    .draw_tracked(canvas, " < ", x, baseline, size, sep, track);
-                let left = x;
-                x = self.mono.draw_tracked(
-                    canvas,
-                    &title,
-                    x,
-                    baseline,
-                    size,
-                    theme.color.accent,
-                    track,
-                );
-                self.crumb_hits.push((left - 4, x + 4, depth));
-            }
-            x = self
-                .mono
-                .draw_tracked(canvas, " < ", x, baseline, size, sep, track);
-            self.mono.draw_tracked(
-                canvas,
-                &current,
-                x,
-                baseline,
-                size,
-                theme.color.foreground,
-                track,
-            );
-        }
 
-        let filtering = self.model.screen().list.mode() == Mode::Filter;
-        let filter = self.model.screen().list.filter().to_string();
+        let trail: Vec<String> = self.model.trail().iter().map(|t| t.to_string()).collect();
+        let current = trail.last().cloned().unwrap_or_default();
+        let mut parents: Vec<(usize, String, i32)> = Vec::new();
+        for (i, title) in trail.iter().enumerate().take(trail.len().saturating_sub(1)) {
+            let width = self.font.measure(title, size) as i32 + CRUMB_GAP;
+            parents.push((i + 1, title.clone(), width));
+        }
+        // The names nearest the top go first when the header runs out of room.
+        // The very top stays: it is the way home.
+        let room = canvas.width as i32 * 2 / 3 - pad;
+        let tail = self.bold.measure(&current, size) as i32;
+        let mut elided = false;
+        while parents.len() > 1 && parents.iter().map(|p| p.2).sum::<i32>() + tail > room {
+            parents.remove(1);
+            elided = true;
+        }
+        let mut x = pad;
+        for (i, (depth, title, width)) in parents.into_iter().enumerate() {
+            self.font.draw(canvas, &title, x, baseline, size, c.muted);
+            self.crumb_hits.push((x - 6, x + width - 6, depth));
+            x += width;
+            widgets::chevron(canvas, x - CRUMB_GAP / 2, centre, 9, c.muted);
+            if i == 0 && elided {
+                x = self.font.draw(canvas, "…", x, baseline, size, c.muted) + CRUMB_GAP;
+                widgets::chevron(canvas, x - CRUMB_GAP / 2, centre, 9, c.muted);
+            }
+        }
+        let title_end = self
+            .bold
+            .draw(canvas, &current, x, baseline, size, c.foreground);
+
+        let right = canvas.width as i32 - pad;
         let list = &self.model.screen().list;
-        // The legend already says X searches. What the header can add is where
-        // you are in a list that runs off the screen.
-        let (text, color) = if filtering && filter.is_empty() {
-            (format!("[{}_]", theme.menu.filter_hint), theme.color.muted)
-        } else if filtering {
-            (format!("[{filter}_]"), theme.color.accent)
-        } else if list.len() > list.rows() * list.columns().max(1) && !self.readonly() {
-            (
-                format!("{}/{}", list.selected().map_or(0, |i| i + 1), list.len()),
-                theme.color.muted,
-            )
+        let runs_on = list.len() > list.rows() * list.columns() && !self.readonly();
+        let count = format!("{}/{}", list.selected_position() + 1, list.len());
+        // Where what is on the right begins.
+        let mut taken = right;
+        if list.mode() == Mode::Filter {
+            taken = right - SEARCH_W - 16;
+            let filter = list.filter().to_string();
+            let field = Rect::new(right - SEARCH_W, 2, SEARCH_W, height - 4);
+            widgets::fill(canvas, field, theme.menu.radius, c.accent);
+            let inner = Rect::new(field.x + 1, field.y + 1, field.w - 2, field.h - 2);
+            widgets::fill(
+                canvas,
+                inner,
+                theme.menu.radius.saturating_sub(1),
+                c.background_alt,
+            );
+            let icon = 16;
+            if let Some(icon) = self.icons.get_symbolic("system-search", icon) {
+                let y = centre - icon.size as i32 / 2;
+                icon.draw_tinted(canvas, field.x + 10, y, c.accent);
+            }
+            let text_x = field.x + 34;
+            let baseline = widgets::baseline(centre, small);
+            let caret = if filter.is_empty() {
+                let hint = &theme.menu.filter_hint;
+                self.font
+                    .draw(canvas, hint, text_x + 5, baseline, small, c.muted);
+                text_x
+            } else {
+                // The end of a long search: that is where the typing is.
+                let room = (field.x + field.w - 14 - text_x) as u32;
+                let mut shown = filter.as_str();
+                while self.font.measure(shown, small) > room {
+                    shown = &shown[shown.chars().next().map_or(0, char::len_utf8)..];
+                }
+                self.font
+                    .draw(canvas, shown, text_x, baseline, small, c.foreground)
+                    + 1
+            };
+            canvas.rect(caret, centre - 9, 2, 18, c.accent);
+        } else if runs_on {
+            // The legend already says X searches. What the header can add is
+            // where you are in a list that runs off the screen.
+            let count_w = self.mono.measure(&count, small) as i32;
+            let baseline = widgets::baseline(centre, small);
+            self.mono
+                .draw(canvas, &count, right - count_w, baseline, small, c.muted);
+            taken = right - count_w - 16;
+        }
+        // A tile cuts a long name short. The selected one is whole here.
+        if let Some(name) = self.cut_name(canvas) {
+            let room = (taken - title_end - 16).max(0) as u32;
+            let name = self.font.elide(&name, small, room);
+            let x = taken - self.font.measure(&name, small) as i32;
+            let baseline = widgets::baseline(centre, small);
+            self.font.draw(canvas, &name, x, baseline, small, c.soft());
+        }
+        height
+    }
+
+    /// What leads a row: its icon on a tinted square, a colour swatch, or the
+    /// app's own icon as it is.
+    fn draw_lead(&mut self, canvas: &mut Canvas, row: &Row, x: i32, centre: i32, size: i32) {
+        let c = &self.theme.color;
+        let radius = self.theme.menu.radius;
+        let square = Rect::new(x, centre - size / 2, size, size);
+        if let Some(swatch) = row.tint {
+            widgets::raised(canvas, square, radius, swatch);
+            return;
+        }
+        if self.model.dynamic_builtin() == Some(pt35_common::menu::Builtin::DesktopEntries) {
+            self.draw_app_icon(canvas, row, square.centre(), 28);
+            return;
+        }
+        if row.icon.is_empty() {
+            return;
+        }
+        let tint = if row.confirm {
+            c.critical
         } else {
-            (String::new(), theme.color.muted)
+            c.icon_tint(&row.icon)
         };
-        let width = self
-            .mono
-            .measure_tracked(&text, theme.font.size_hint, track) as i32;
-        self.mono.draw_tracked(
-            canvas,
-            &text,
-            canvas.width as i32 - pad - width,
-            baseline,
-            theme.font.size_hint,
-            color,
-            track,
-        );
-        height as i32
+        widgets::raised(canvas, square, radius, tint);
+        let (cx, cy) = (square.centre().0, square.centre().1 - widgets::LIFT / 2);
+        let icon_size = ROW_ICON.min(size as u32 - 10);
+        if let Some(icon) = self.icons.get_symbolic(&row.icon, icon_size) {
+            let half = icon_size as i32 / 2;
+            icon.draw_tinted(canvas, cx - half, cy - half, tint.ink());
+        } else {
+            // No such icon in the theme, or no theme: the letter stands in.
+            let letter = row.label.chars().next().unwrap_or('?').to_string();
+            let text = self.theme.font.size_hint;
+            let w = self.bold.measure(&letter, text) as i32;
+            let baseline = widgets::baseline(cy, text);
+            self.bold
+                .draw(canvas, &letter, cx - w / 2, baseline, text, tint.ink());
+        }
+    }
+
+    /// An app's own icon in its own colours, or its letter.
+    fn draw_app_icon(&mut self, canvas: &mut Canvas, row: &Row, (cx, cy): (i32, i32), size: u32) {
+        let half = size as i32 / 2;
+        let name = self.icons.resolve(&[&row.icon], size);
+        if let Some(icon) = name.and_then(|name| self.icons.get(&name, size)) {
+            icon.draw(canvas, cx - half, cy - half);
+            return;
+        }
+        let glyph = if row.glyph.is_empty() {
+            row.label.chars().next().unwrap_or('?').to_string()
+        } else {
+            row.glyph.clone()
+        };
+        let text = size as f32 * 0.6;
+        let w = self.bold.measure(&glyph, text) as i32;
+        let ink = self.theme.color.accent;
+        let baseline = widgets::baseline(cy, text);
+        self.bold
+            .draw(canvas, &glyph, cx - w / 2, baseline, text, ink);
+    }
+
+    /// Where a full-width row stops: short of the scrollbar when there is one.
+    fn row_right(&self, canvas: &Canvas) -> i32 {
+        let pad = self.theme.menu.padding_x as i32;
+        let scrolls = self.model.screen().list.scroll_progress().is_some();
+        let bar = self.theme.menu.scrollbar_width as i32 + 4;
+        canvas.width as i32 - if scrolls { bar + 4 } else { pad / 2 }
     }
 
     fn draw_rows(&mut self, canvas: &mut Canvas, top: i32, bottom: i32) {
-        let theme = &self.theme;
-        let pad = theme.menu.padding_x as i32;
+        let theme = self.theme.clone();
+        let c = &theme.color;
+        let left = theme.menu.padding_x as i32 / 2;
         let row_h = theme.menu.row_height as i32;
         let size = theme.font.size_menu;
+        let small = theme.font.size_hint;
 
         self.row_hits.clear();
         let rows = self.model.visible_rows();
@@ -1059,26 +1100,16 @@ impl Menu {
             return;
         }
 
-        let cursor = self.model.screen().list.cursor_row();
+        let cursor = self.model.screen().list.cursor_row() as i32;
         let numbers = theme.menu.show_numbers && !self.model.is_confirm();
-        // App icons are drawn in their own colours, status icons in the text's.
-        let full_colour =
-            self.model.dynamic_builtin() == Some(pt35_common::menu::Builtin::DesktopEntries);
-        let icon_size = 24;
         let has_icons = rows
             .iter()
             .any(|row| !row.icon.is_empty() || row.tint.is_some());
-        let radius = theme.menu.radius;
-        // The pill is drawn first and on its own, so it can be between rows.
-        let pill = self.motion.glide(top + cursor as i32 * row_h);
-        canvas.rounded_rect(
-            pad / 2,
-            pill + 3,
-            canvas.width - pad as u32,
-            (row_h - 6) as u32,
-            radius,
-            theme.color.accent,
-        );
+        let right = self.row_right(canvas);
+        // Drawn first and on its own, so it can be between rows.
+        let glide = self.motion.glide(top + cursor * row_h);
+        let card = Rect::new(left, glide + 1, right - left, row_h - 2);
+        widgets::cursor(canvas, card, theme.menu.radius, c);
 
         for (index, row) in rows.iter().enumerate() {
             let y = top + index as i32 * row_h;
@@ -1087,159 +1118,103 @@ impl Menu {
             }
             self.row_hits
                 .push((0, y, canvas.width as i32, y + row_h, index));
-            // The row under the pill takes the pill's ink, even mid-glide.
-            let selected = (pill - y).abs() < row_h / 2;
-            if !selected && index + 1 < rows.len() {
-                // Hairline between rows. Without it a list of short labels reads
-                // as floating text.
-                canvas.rect(
-                    pad,
-                    y + row_h - 1,
-                    canvas.width - 2 * pad as u32,
-                    1,
-                    theme.color.border,
-                );
-            }
-            let fg = if selected {
-                theme.color.accent_fg
-            } else {
-                theme.color.foreground
-            };
-            let dim = if selected {
-                theme.color.accent_fg
-            } else {
-                theme.color.muted
-            };
-            let baseline = y + (row_h as f32 * 0.66) as i32;
-
-            let mut x = pad + 6;
+            // The row under the card is the lit one, even mid-glide.
+            let selected = (glide - y).abs() < row_h / 2;
+            let centre = y + row_h / 2 - 1;
+            let mut x = left + 11;
             if numbers && index < 9 {
                 let number = format!("{}", index + 1);
-                self.mono
-                    .draw(canvas, &number, x, baseline, theme.font.size_hint, dim);
-                x += 22;
-            }
-            let centre = y + row_h / 2;
-            if let Some(swatch) = row.tint {
-                canvas.rounded_rect(x, centre - 10, 20, 20, radius, fg);
-                canvas.rounded_rect(x + 2, centre - 8, 16, 16, radius, swatch);
-            } else if full_colour {
-                let name = self.icons.resolve(&[&row.icon], icon_size);
-                if let Some(icon) = name.and_then(|name| self.icons.get(&name, icon_size)) {
-                    icon.draw(canvas, x, centre - icon_size as i32 / 2);
-                }
-            } else if let Some(icon) = self.icons.get_symbolic(&row.icon, icon_size) {
-                icon.draw_tinted(
-                    canvas,
-                    x,
-                    centre - icon_size as i32 / 2,
-                    if selected { fg } else { theme.color.muted },
-                );
-            } else if has_icons {
-                // No such icon in the theme, or no theme: the letter stands in.
-                let letter = row.label.chars().next().unwrap_or('?').to_string();
-                let w = self.bold.measure(&letter, theme.font.size_hint) as i32;
-                self.bold.draw(
-                    canvas,
-                    &letter,
-                    x + (icon_size as i32 - w) / 2,
-                    centre + (theme.font.size_hint / 3.0) as i32,
-                    theme.font.size_hint,
-                    dim,
-                );
+                let baseline = widgets::baseline(centre, small);
+                self.mono.draw(canvas, &number, x, baseline, small, c.muted);
+                x += 20;
             }
             // Indented on every row or none, so labels stay in one column.
             if has_icons {
-                x += icon_size as i32 + 12;
+                self.draw_lead(canvas, row, x, centre, ROW_BADGE);
+                x += ROW_BADGE + 12;
             }
-
-            // Quick settings read out their value on the right, where the
-            // chevron would be on a row that opens something.
-            let right_text = match (row.adjust, row.state) {
-                (Some(adjust), _) => Some(crate::live::value(adjust, self.status.as_ref())),
-                (None, Some(field)) => Some(crate::live::state_value(field, self.status.as_ref())),
-                (None, None) if row.submenu => Some(">".to_string()),
-                (None, None) if !row.note.is_empty() => Some(row.note.clone()),
-                (None, None) => None,
-            };
-            let from_note = row.adjust.is_none() && row.state.is_none() && !row.submenu;
-            let mut right_width = 0;
-            if let Some(text) = &right_text {
-                let mono = row.adjust.is_some() || row.state.is_some() || !row.submenu;
-                let size_right = if mono { theme.font.size_hint } else { size };
-                let width = if mono {
-                    self.mono.measure(text, size_right) as i32
-                } else {
-                    self.font.measure(text, size_right) as i32
-                };
-                let tx = canvas.width as i32 - pad - width;
-                let colour = match (selected, from_note) {
-                    (true, _) => fg,
-                    (false, true) => theme.color.muted,
-                    (false, false) => theme.color.accent,
-                };
-                if mono {
-                    self.mono
-                        .draw(canvas, text, tx, baseline, size_right, colour);
-                } else {
-                    self.font.draw(canvas, text, tx, baseline, size_right, dim);
-                }
-                right_width = width + 10;
-            }
-            // A row that opens a setting's own screen reads out the value in
-            // use, left of its chevron.
-            if row.submenu && row.adjust.is_none() && row.state.is_none() && !row.note.is_empty() {
-                let size_note = theme.font.size_hint;
-                let width = self.mono.measure(&row.note, size_note) as i32;
-                let colour = if selected { fg } else { theme.color.accent };
-                right_width += width;
-                self.mono.draw(
-                    canvas,
-                    &row.note,
-                    canvas.width as i32 - pad - right_width,
-                    baseline,
-                    size_note,
-                    colour,
-                );
-                right_width += 10;
-            }
-            // A tick for the one row that is current, left of its readout.
-            let current_cpu = self
-                .status
-                .as_ref()
-                .and_then(|s| s.cpu_profile)
-                .is_some_and(|p| row.payload == format!("action:cpu {}", p.label()));
-            if row.active || current_cpu {
-                let tick = "\u{2713}";
-                let w = self.bold.measure(tick, size) as i32;
-                let colour = if selected { fg } else { theme.color.accent };
-                right_width += w + 8;
-                self.bold.draw(
-                    canvas,
-                    tick,
-                    canvas.width as i32 - pad - right_width + 8,
-                    baseline,
-                    size,
-                    colour,
-                );
-            }
-
-            let room = canvas
-                .width
-                .saturating_sub(x as u32 + pad as u32 + right_width as u32);
-            let label = self.font.elide(&row.label, size, room);
+            let end = self.draw_value(canvas, row, right - 12, centre, selected);
+            let label_room = (end - 8 - x).max(0) as u32;
             // Red for a row that ends the session, so it reads as one before
             // the confirmation does.
-            let ink = if row.confirm && !selected {
-                theme.color.critical
-            } else {
-                fg
+            let ink = match (row.confirm, selected) {
+                (true, _) => c.critical,
+                (false, true) => c.foreground,
+                (false, false) => c.soft(),
             };
-            self.font.draw(canvas, &label, x, baseline, size, ink);
+            let face = if selected {
+                &mut self.bold
+            } else {
+                &mut self.font
+            };
+            let label = face.elide(&row.label, size, label_room);
+            face.draw(
+                canvas,
+                &label,
+                x,
+                widgets::baseline(centre, size),
+                size,
+                ink,
+            );
         }
-
-        // Scroll indicator: a slim bar on the right, only when it means something.
         self.draw_scrollbar(canvas, canvas.width as i32, top, bottom);
+    }
+
+    /// The right of a row, which says what the row is: a chevron opens a
+    /// screen, a switch flips, a tick marks the one in use, text is a value.
+    /// Returns where it starts.
+    fn draw_value(
+        &mut self,
+        canvas: &mut Canvas,
+        row: &Row,
+        right: i32,
+        centre: i32,
+        selected: bool,
+    ) -> i32 {
+        use pt35_common::menu::StateField;
+        let c = self.theme.color.clone();
+        let status = self.status.as_ref();
+        let pick = row.payload.starts_with("theme:");
+        let switch = match (row.state, row.note.as_str()) {
+            (Some(StateField::Touch), _) => status.map(|s| s.touch_enabled),
+            (None, "on") if pick => Some(true),
+            (None, "off") if pick => Some(false),
+            _ => None,
+        };
+        if let Some(on) = switch {
+            widgets::toggle(canvas, right, centre, on, &c);
+            return right - widgets::TOGGLE_W;
+        }
+        let text = match (row.adjust, row.state) {
+            (Some(adjust), _) => crate::live::value(adjust, status),
+            (None, Some(field)) => crate::live::state_value(field, status),
+            (None, None) => row.note.clone(),
+        };
+        // A tick for the one row that is current, left of its readout.
+        let current_cpu = status
+            .and_then(|s| s.cpu_profile)
+            .is_some_and(|p| row.payload == format!("action:cpu {}", p.label()));
+
+        let mark = if selected { c.accent } else { c.muted };
+        let mut x = right;
+        if row.submenu || row.adjust.is_some() {
+            widgets::chevron(canvas, x - 4, centre, 11, mark);
+            x -= 18;
+        }
+        if !text.is_empty() {
+            let size = self.theme.font.size_hint;
+            let text = self.mono.elide(&text, size, canvas.width / 2);
+            x -= self.mono.measure(&text, size) as i32;
+            let ink = if selected { c.soft() } else { c.muted };
+            let baseline = widgets::baseline(centre, size);
+            self.mono.draw(canvas, &text, x, baseline, size, ink);
+            x -= 10;
+        }
+        if row.active || current_cpu {
+            widgets::check(canvas, x - 8, centre, 15, c.accent);
+            x -= 26;
+        }
+        x
     }
 
     /// What an empty screen says. Drawing nothing at all reads as broken
@@ -1263,7 +1238,8 @@ impl Menu {
             self.theme.color.muted
         };
         let text = self.font.elide(text, size, (right - 2 * pad).max(0) as u32);
-        self.font.draw(canvas, &text, pad, top + 40, size, colour);
+        let x = (right - self.font.measure(&text, size) as i32) / 2;
+        self.font.draw(canvas, &text, x, top + 120, size, colour);
     }
 
     /// The only thing that says a list goes on past the bottom of the screen.
@@ -1276,7 +1252,7 @@ impl Menu {
         };
         let theme = &self.theme;
         let total = self.model.screen().list.len().max(1);
-        let visible = self.model.screen().list.rows();
+        let visible = self.model.screen().list.rows() * self.model.screen().list.columns();
         let track_h = (bottom - top).max(1) as u32;
         let thumb_h = ((visible as f32 / total as f32) * track_h as f32)
             .max(24.0)
@@ -1284,7 +1260,7 @@ impl Menu {
         let thumb_y = top + (progress.clamp(0.0, 1.0) * (track_h - thumb_h) as f32) as i32;
         let bar = theme.menu.scrollbar_width as i32;
         let left = edge - bar - 2;
-        let radius = theme.menu.radius;
+        let radius = bar as u32 / 2;
         canvas.rounded_rect(left, top, bar as u32, track_h, radius, theme.color.border);
         canvas.rounded_rect(
             left,
@@ -1327,6 +1303,7 @@ impl Menu {
         }
     }
 
+    /// A page from menu.toml with `layout = "grid"`.
     fn draw_tiles(&mut self, canvas: &mut Canvas, top: i32, bottom: i32) {
         let theme = self.theme.clone();
         let pad = theme.menu.padding_x as i32;
@@ -1334,354 +1311,275 @@ impl Menu {
         let columns = theme.menu.columns.max(1) as i32;
         let tile_w = (canvas.width as i32 - pad * 2 - gap * (columns - 1)) / columns;
 
+        self.row_hits.clear();
         let rows = self.model.visible_rows();
         if rows.is_empty() {
-            self.row_hits.clear();
             self.draw_nothing_here(canvas, top, canvas.width as i32);
             return;
         }
         // Grow the tiles to fill the body rather than leaving a dead band under
-        // a short grid. Never shrink below the configured height.
+        // a short grid, but only so far: two of them must not become two
+        // half-screen slabs.
         let lines = ((rows.len() as i32 + columns - 1) / columns).max(1);
-        let available = bottom - top;
-        // Grown to fill the body, but only so far: two windows in the picker
-        // must not become two half-screen slabs.
-        let tile_h = ((available - gap * (lines - 1)) / lines).clamp(
-            theme.menu.tile_height as i32,
-            theme.menu.tile_height as i32 * 3 / 2,
-        );
-        let radius = theme.menu.radius;
-
+        let least = theme.menu.tile_height as i32;
+        let tile_h = ((bottom - top - gap * (lines - 1)) / lines).clamp(least, least * 3 / 2);
         let cursor = self.model.screen().list.cursor_index();
-        self.row_hits.clear();
-
         for (index, row) in rows.iter().enumerate() {
-            let column = index as i32 % columns;
-            let line = index as i32 / columns;
+            let (column, line) = (index as i32 % columns, index as i32 / columns);
             let x = pad + column * (tile_w + gap);
             let y = top + line * (tile_h + gap);
             if y + tile_h > bottom {
                 break;
             }
             self.row_hits.push((x, y, x + tile_w, y + tile_h, index));
+            let tile = Rect::new(x, y, tile_w, tile_h);
             let focused = index == cursor;
-            let tint = row.tint.unwrap_or(theme.color.accent);
+            if focused {
+                let c = &theme.color;
+                widgets::card(canvas, tile, theme.menu.radius_large(), c.lit(), c.edge());
+            }
             let note = row
                 .builtin
                 .and_then(|b| crate::live::note(b, self.status.as_ref(), self.windows))
                 .unwrap_or_else(|| row.note.clone());
+            self.draw_tile(canvas, tile, row, &note, focused);
+        }
+    }
 
-            if focused {
-                // Halo, then border, then face: the focused tile is the only
-                // thing on screen allowed to glow.
-                canvas.rounded_rect(
-                    x - 2,
-                    y - 2,
-                    (tile_w + 4) as u32,
-                    (tile_h + 4) as u32,
-                    radius + 2,
-                    tint,
-                );
-                canvas.rounded_rect(
-                    x + 1,
-                    y + 1,
-                    (tile_w - 2) as u32,
-                    (tile_h - 2) as u32,
-                    radius,
-                    theme.color.background_alt,
-                );
-            } else {
-                canvas.rounded_rect(
-                    x,
-                    y,
-                    tile_w as u32,
-                    tile_h as u32,
-                    radius,
-                    theme.color.border,
-                );
-                canvas.rounded_rect(
-                    x + 1,
-                    y + 1,
-                    (tile_w - 2) as u32,
-                    (tile_h - 2) as u32,
-                    radius,
-                    theme.color.background_alt,
-                );
+    /// What is on a tile: a badge, the name under it, and a note under that.
+    /// Returns the badge's box.
+    fn draw_tile(
+        &mut self,
+        canvas: &mut Canvas,
+        tile: Rect,
+        row: &Row,
+        note: &str,
+        focused: bool,
+    ) -> Rect {
+        let c = self.theme.color.clone();
+        let size = self.theme.font.size_tile;
+        let icon_size = self.theme.icons.size_tile;
+        let badge = icon_size as i32 + 18;
+        let note_h = if note.is_empty() { 0 } else { 18 };
+        let block = badge + 8 + size as i32 + note_h;
+        let (cx, _) = tile.centre();
+        let y = tile.y + (tile.h - widgets::LIFT - block).max(0) / 2;
+        let face = match (row.tint, focused) {
+            (Some(tint), _) => tint,
+            (None, true) => c.background_alt.mix(c.foreground, 40),
+            (None, false) => c.background_alt,
+        };
+        let square = Rect::new(cx - badge / 2, y, badge, badge);
+        widgets::raised(canvas, square, self.theme.menu.radius_large(), face);
+        let middle = (cx, square.centre().1 - widgets::LIFT / 2);
+        if row.icon == providers::SKULL_ICON {
+            let ink = row.tint.map_or(c.accent, Rgb::ink);
+            pt35_ui::pixel::draw_centred(canvas, pt35_ui::pixel::SKULL, cx, middle.1, 2, ink);
+        } else {
+            self.draw_app_icon(canvas, row, middle, icon_size);
+        }
+
+        let room = (tile.w - 10).max(8) as u32;
+        let (text, ink) = if focused {
+            (&mut self.bold, c.foreground)
+        } else {
+            (&mut self.font, c.soft())
+        };
+        let label = text.elide(&row.label, size, room);
+        let w = text.measure(&label, size) as i32;
+        let baseline = y + badge + 6 + size as i32;
+        text.draw(canvas, &label, cx - w / 2, baseline, size, ink);
+        if !note.is_empty() {
+            let size = self.theme.font.size_hint * 0.85;
+            let note = self.mono.elide(note, size, room);
+            let w = self.mono.measure(&note, size) as i32;
+            self.mono
+                .draw(canvas, &note, cx - w / 2, baseline + 17, size, c.muted);
+        }
+        square
+    }
+
+    /// The launcher: apps on the left, the three screens that are not apps in
+    /// a dock on the right.
+    fn draw_launcher(&mut self, canvas: &mut Canvas, top: i32, bottom: i32) {
+        let split = canvas.width as i32 - DOCK_W;
+        let rows = self.model.visible_rows();
+        self.row_hits.clear();
+        if rows.is_empty() {
+            self.draw_nothing_here(canvas, top, split);
+        } else if self.model.screen().list.columns() > 1 {
+            self.draw_app_grid(canvas, &rows, top, bottom);
+        } else {
+            self.draw_app_list(canvas, &rows, top, bottom);
+        }
+        self.draw_scrollbar(canvas, split, top, bottom);
+        self.draw_dock(canvas, split, top, bottom);
+    }
+
+    /// Where the launcher's apps stop, short of the scrollbar.
+    fn apps_right(&self, canvas: &Canvas) -> i32 {
+        canvas.width as i32 - DOCK_W - self.theme.menu.scrollbar_width as i32 - 6
+    }
+
+    fn app_tile_width(&self, canvas: &Canvas) -> i32 {
+        let left = self.theme.menu.padding_x as i32 / 2;
+        let columns = self.model.screen().list.columns().max(1) as i32;
+        (self.apps_right(canvas) - left) / columns
+    }
+
+    /// The selected app's name, when its tile has no room for all of it.
+    fn cut_name(&mut self, canvas: &Canvas) -> Option<String> {
+        if !self.on_launcher() || self.side.is_some() || self.model.screen().list.columns() < 2 {
+            return None;
+        }
+        let cursor = self.model.screen().list.cursor_index();
+        let name = self.model.visible_rows().get(cursor)?.label.clone();
+        let room = self.app_tile_width(canvas) - 14;
+        let width = self.bold.measure(&name, self.theme.font.size_tile) as i32;
+        (width > room).then_some(name)
+    }
+
+    fn draw_app_grid(&mut self, canvas: &mut Canvas, rows: &[Row], top: i32, bottom: i32) {
+        let theme = self.theme.clone();
+        let c = &theme.color;
+        let left = theme.menu.padding_x as i32 / 2;
+        let list = &self.model.screen().list;
+        let columns = list.columns() as i32;
+        let cursor = list.cursor_index() as i32;
+        let tile_h = (bottom - top) / list.rows().max(1) as i32;
+        let tile_w = self.app_tile_width(canvas);
+        let at = |index: i32| {
+            (
+                left + index % columns * tile_w,
+                top + index / columns * tile_h,
+            )
+        };
+        if self.side.is_none() {
+            let (x, y) = self.motion.glide_to(at(cursor));
+            let card = Rect::new(x + 2, y + 1, tile_w - 4, tile_h - 2);
+            widgets::card(canvas, card, theme.menu.radius_large(), c.lit(), c.edge());
+        }
+        for (index, row) in rows.iter().enumerate() {
+            let (x, y) = at(index as i32);
+            // A new screen settles in from below, and the last line with it.
+            if y >= bottom {
+                break;
             }
-
-            let badge = 40;
-            let bx = x + 12;
-            let by = y + (tile_h - badge) / 2;
-            let icon_size = theme.icons.size_tile;
-            let resolved = self.icons.resolve(&[&row.icon], icon_size);
-            let has_icon = resolved.is_some();
-            if row.icon == providers::SKULL_ICON {
-                canvas.rounded_rect(bx, by, badge as u32, badge as u32, theme.menu.radius, tint);
-                pt35_ui::pixel::draw_centred(
-                    canvas,
-                    pt35_ui::pixel::SKULL,
-                    bx + badge / 2,
-                    by + badge / 2,
-                    2,
-                    theme.color.accent_fg,
-                );
-            } else if has_icon {
-                // The icon carries the colour, so the badge steps back to a
-                // tinted outline.
-                canvas.rounded_rect(bx, by, badge as u32, badge as u32, theme.menu.radius, tint);
-                canvas.rounded_rect(
-                    bx + 1,
-                    by + 1,
-                    (badge - 2) as u32,
-                    (badge - 2) as u32,
-                    theme.menu.radius,
-                    theme.color.background,
-                );
-                let inset = (badge - icon_size as i32) / 2;
-                let name = resolved.unwrap_or_default();
-                if let Some(icon) = self.icons.get(&name, icon_size) {
-                    icon.draw(canvas, bx + inset, by + inset);
-                }
-            } else {
-                canvas.rounded_rect(bx, by, badge as u32, badge as u32, theme.menu.radius, tint);
-                let glyph_size = theme.font.size_title;
-                let glyph_w = self.font.measure(&row.glyph, glyph_size) as i32;
-                self.font.draw(
-                    canvas,
-                    &row.glyph,
-                    bx + (badge - glyph_w) / 2,
-                    by + badge / 2 + (glyph_size / 3.0) as i32,
-                    glyph_size,
-                    theme.color.background,
-                );
+            self.row_hits.push((x, y, x + tile_w, y + tile_h, index));
+            let focused = index as i32 == cursor && self.side.is_none();
+            let tile = Rect::new(x + 2, y + 1, tile_w - 4, tile_h - 2);
+            let badge = self.draw_tile(canvas, tile, row, "", focused);
+            // A dot for an app that already has a window. The daemon focuses
+            // rather than starting a second copy, and this is the only warning
+            // you get before you press.
+            if self.is_running(&row.payload) {
+                let (dx, dy) = (badge.x + badge.w - 4, badge.y + badge.h - 6);
+                let ground = if focused { c.lit() } else { c.background };
+                canvas.circle(dx, dy, 7, ground);
+                canvas.circle(dx, dy, 4, c.accent);
             }
-
-            if focused {
-                // Corner ticks: instrument framing, and they survive on a busy
-                // wallpaper better than a full ring.
-                let t = 10;
-                for (cx, cy, dx, dy) in [
-                    (x + 4, y + 4, 1, 1),
-                    (x + tile_w - 5, y + 4, -1, 1),
-                    (x + 4, y + tile_h - 5, 1, -1),
-                    (x + tile_w - 5, y + tile_h - 5, -1, -1),
-                ] {
-                    canvas.rect(cx.min(cx + dx * t), cy, t as u32, 2, tint);
-                    canvas.rect(cx, cy.min(cy + dy * t), 2, t as u32, tint);
-                }
-            }
-
-            let text_x = bx + badge + 10;
-            let room = (x + tile_w - text_x - 8).max(8) as u32;
-            let label = self.font.elide(&row.label, theme.font.size_menu, room);
-            let has_note = !note.is_empty();
-            let label_y = if has_note {
-                y + tile_h / 2 - 2
-            } else {
-                y + tile_h / 2 + 7
-            };
-            self.font.draw(
-                canvas,
-                &label,
-                text_x,
-                label_y,
-                theme.font.size_menu,
-                theme.color.foreground,
-            );
-            if has_note {
-                let note = self.mono.elide(&note, theme.font.size_hint, room);
-                self.mono.draw(
-                    canvas,
-                    &note,
-                    text_x,
-                    label_y + 18,
-                    theme.font.size_hint,
-                    theme.color.muted,
-                );
+            if row.active {
+                let ink = if focused { c.accent } else { c.muted };
+                let (px, py) = (tile.x + tile.w - 14, tile.y + 16);
+                pt35_ui::pixel::draw_centred(canvas, pt35_ui::pixel::PIN, px, py, 2, ink);
             }
         }
     }
 
-    /// The launcher: apps down the left, the three screens that are not apps
-    /// down the right.
-    fn draw_launcher(&mut self, canvas: &mut Canvas, top: i32, bottom: i32) {
+    fn draw_app_list(&mut self, canvas: &mut Canvas, rows: &[Row], top: i32, bottom: i32) {
         let theme = self.theme.clone();
-        let pad = theme.menu.padding_x as i32;
-        // The column runs to the edge: a margin outside it would read as the
-        // list continuing, and 640px has none to spare.
-        let split = canvas.width as i32 - 148;
-        let icon_size = 24;
-
-        let rows = self.model.visible_rows();
-        let cursor = self.model.screen().list.cursor_index();
+        let c = &theme.color;
+        let left = theme.menu.padding_x as i32 / 2;
+        let right = self.apps_right(canvas);
         let row_h = theme.menu.row_height as i32;
-        self.row_hits.clear();
-        if rows.is_empty() {
-            self.draw_nothing_here(canvas, top, split);
-        }
-        if self.side.is_none() && !rows.is_empty() {
-            let y = self.motion.glide(top + cursor as i32 * row_h);
-            canvas.rect(0, y, split as u32, row_h as u32, theme.color.background_alt);
-            canvas.rect(0, y, 3, row_h as u32, theme.color.accent);
+        let size = theme.font.size_menu;
+        let cursor = self.model.screen().list.cursor_index() as i32;
+        if self.side.is_none() {
+            let y = self.motion.glide(top + cursor * row_h);
+            let card = Rect::new(left, y + 1, right - left, row_h - 2);
+            widgets::cursor(canvas, card, theme.menu.radius, c);
         }
         for (index, row) in rows.iter().enumerate() {
             let y = top + index as i32 * row_h;
             if y + row_h > bottom {
                 break;
             }
-            self.row_hits.push((0, y, split, y + row_h, index));
-            let focused = index == cursor && self.side.is_none();
-            let centre = y + row_h / 2;
-            let name = self.icons.resolve(&[&row.icon], icon_size);
-            let drawn = name
-                .and_then(|name| self.icons.get(&name, icon_size))
-                .map(|icon| icon.draw(canvas, pad, centre - icon_size as i32 / 2))
-                .is_some();
-            if !drawn {
-                let glyph = if row.glyph.is_empty() {
-                    row.label.chars().next().unwrap_or('?').to_string()
-                } else {
-                    row.glyph.clone()
-                };
-                self.font.draw(
-                    canvas,
-                    &glyph,
-                    pad,
-                    centre + (theme.font.size_menu / 3.0) as i32,
-                    theme.font.size_menu,
-                    theme.color.muted,
-                );
-            }
-            // A dot for an app that already has a window. The daemon focuses
-            // rather than starting a second copy, and this is the only warning
-            // you get before you press.
-            let running = self.is_running(&row.payload);
-            // Clear of the scrollbar, which sits against the split.
-            let bar = theme.menu.scrollbar_width as i32;
-            let mut label_right = if running {
-                split - bar - 14
-            } else {
-                split - bar - 4
-            };
-            if running {
-                canvas.rounded_rect(split - bar - 10, centre - 3, 6, 6, 3, theme.color.accent);
+            self.row_hits.push((0, y, right, y + row_h, index));
+            let focused = index as i32 == cursor && self.side.is_none();
+            let centre = y + row_h / 2 - 1;
+            self.draw_app_icon(canvas, row, (left + 29, centre), 28);
+            let mut end = right - 14;
+            if self.is_running(&row.payload) {
+                canvas.circle(end, centre, 4, c.accent);
+                end -= 16;
             }
             if row.active {
-                let (w, _) = pt35_ui::pixel::size(pt35_ui::pixel::PIN, 2);
-                let x = label_right - w as i32;
-                pt35_ui::pixel::draw_centred(
-                    canvas,
-                    pt35_ui::pixel::PIN,
-                    x + w as i32 / 2,
-                    centre,
-                    2,
-                    theme.color.accent,
-                );
-                label_right = x - 6;
+                let ink = if focused { c.accent } else { c.muted };
+                pt35_ui::pixel::draw_centred(canvas, pt35_ui::pixel::PIN, end, centre, 2, ink);
+                end -= 16;
             }
-
-            let label_x = pad + icon_size as i32 + 12;
-            let label = self.font.elide(
-                &row.label,
-                theme.font.size_menu,
-                (label_right - label_x).max(0) as u32,
-            );
-            self.font.draw(
+            let x = left + 55;
+            let (face, ink) = if focused {
+                (&mut self.bold, c.foreground)
+            } else {
+                (&mut self.font, c.soft())
+            };
+            let label = face.elide(&row.label, size, (end - x).max(0) as u32);
+            face.draw(
                 canvas,
                 &label,
-                label_x,
-                centre + (theme.font.size_menu / 3.0) as i32,
-                theme.font.size_menu,
-                if focused {
-                    theme.color.accent
-                } else {
-                    theme.color.foreground
-                },
-            );
-        }
-
-        self.draw_scrollbar(canvas, split, top, bottom);
-
-        // The side column is its own surface, not three boxes floating on the
-        // list's background.
-        let strip = canvas.width as i32 - split;
-        canvas.rect(
-            split,
-            top,
-            strip as u32,
-            (bottom - top) as u32,
-            theme.color.background_alt,
-        );
-        canvas.rect(split, top, 1, (bottom - top) as u32, theme.color.border);
-
-        let gap = 8;
-        let inset = 8;
-        let width = strip - inset * 2;
-        let height = ((bottom - top) - gap * (SIDE.len() as i32 + 1)) / SIDE.len() as i32;
-        self.side_hits.clear();
-        for (index, button) in SIDE.iter().enumerate() {
-            let x = split + inset;
-            let y = top + gap + index as i32 * (height + gap);
-            // The whole strip is the target, not just the drawn pill: a thumb on
-            // a 3.5" panel is wider than 8px of margin.
-            self.side_hits.push((
-                split,
-                y - gap / 2,
-                canvas.width as i32,
-                y + height + gap / 2,
-                index,
-            ));
-            let focused = self.side == Some(index);
-            let tint = (button.tint)(&theme.color);
-            let centre = y + height / 2;
-
-            canvas.rounded_rect(
                 x,
-                y,
-                width as u32,
-                height as u32,
-                2,
-                if focused { tint } else { theme.color.border },
-            );
-            canvas.rounded_rect(
-                x + 1,
-                y + 1,
-                (width - 2) as u32,
-                (height - 2) as u32,
-                2,
-                theme.color.background,
-            );
-            // A bar down the edge, so which one is picked reads from the corner
-            // of your eye.
-            canvas.rect(x + 1, y + 1, 3, (height - 2) as u32, tint);
-
-            let size = 28;
-            if let Some(icon) = self.icons.get(button.icon, size) {
-                icon.draw(
-                    canvas,
-                    x + (width - size as i32) / 2,
-                    centre - size as i32 / 2 - 8,
-                );
-            }
-            let track = theme.font.tracking;
-            let label = button.label.to_uppercase();
-            let tw = self
-                .mono_bold
-                .measure_tracked(&label, theme.font.size_hint, track) as i32;
-            self.mono_bold.draw_tracked(
-                canvas,
-                &label,
-                x + (width - tw) / 2,
-                centre + 24,
-                theme.font.size_hint,
-                if focused { tint } else { theme.color.muted },
-                track,
+                widgets::baseline(centre, size),
+                size,
+                ink,
             );
         }
     }
 
-    /// The quick panel: a switch, a slider or a readout per row, and the ways
-    /// out as ordinary rows: one column, one thing per line.
+    /// Windows, Settings and Power, on a pane of their own.
+    fn draw_dock(&mut self, canvas: &mut Canvas, split: i32, top: i32, bottom: i32) {
+        let theme = self.theme.clone();
+        let c = &theme.color;
+        let radius = theme.menu.radius_large();
+        let pane = Rect::new(split + 2, top, DOCK_W - 9, bottom - top);
+        widgets::fill(canvas, pane, radius, c.background_alt);
+        let height = pane.h / SIDE.len() as i32;
+        let badge = 48;
+        let icon_size = 26;
+        let size = theme.font.size_tile * 0.95;
+        self.side_hits.clear();
+        for (index, button) in SIDE.iter().enumerate() {
+            let y = top + index as i32 * height;
+            // The whole strip is the target, not just what is drawn: a thumb
+            // on a 3.5" panel is wider than the margin.
+            self.side_hits
+                .push((split, y, canvas.width as i32, y + height, index));
+            let focused = self.side == Some(index);
+            if focused {
+                let cell = Rect::new(pane.x, y, pane.w, height).inset(4);
+                widgets::card(canvas, cell, radius - radius.min(2), c.lit(), c.edge());
+            }
+            let tint = (button.tint)(c);
+            let (cx, _) = pane.centre();
+            let by = y + (height - badge - 8 - size as i32) / 2;
+            let square = Rect::new(cx - badge / 2, by, badge, badge);
+            widgets::raised(canvas, square, radius, tint);
+            if let Some(icon) = self.icons.get_symbolic(button.icon, icon_size) {
+                let half = icon_size as i32 / 2;
+                let cy = square.centre().1 - widgets::LIFT / 2;
+                icon.draw_tinted(canvas, cx - half, cy - half, tint.ink());
+            }
+            let (face, ink) = if focused {
+                (&mut self.bold, c.foreground)
+            } else {
+                (&mut self.font, c.soft())
+            };
+            let w = face.measure(button.label, size) as i32;
+            let baseline = by + badge + 6 + size as i32;
+            face.draw(canvas, button.label, cx - w / 2, baseline, size, ink);
+        }
+    }
+
     /// The window switcher: one card per window, left to right in the same
     /// order as the taskbar, Launcher first where the skull button is. The
     /// strip scrolls to keep the selected card near the middle.
@@ -1737,7 +1635,6 @@ impl Menu {
         let icon_size = 48;
         let name_size = theme.font.size_menu * 0.85;
         let note_size = theme.font.size_hint * 0.85;
-        let radius = theme.menu.radius;
         for (index, row) in rows.iter().enumerate() {
             let x = pad + index as i32 * (card_w + gap) - scroll;
             if x + card_w < 0 || x > width {
@@ -1746,21 +1643,12 @@ impl Menu {
             self.row_hits
                 .push((x, card_y, x + card_w, card_y + card_h, index));
             let focused = index as i32 == cursor;
-            let edge = if focused {
-                theme.color.accent
-            } else {
-                theme.color.border
-            };
-            let thick = if focused { 2 } else { 1 };
-            canvas.rounded_rect(x, card_y, card_w as u32, card_h as u32, radius, edge);
-            canvas.rounded_rect(
-                x + thick,
-                card_y + thick,
-                (card_w - 2 * thick) as u32,
-                (card_h - 2 * thick) as u32,
-                radius,
-                theme.color.background_alt,
-            );
+            // Only the selected card stands: the rest lie flat on the page.
+            let card = Rect::new(x, card_y, card_w, card_h);
+            if focused {
+                let c = &theme.color;
+                widgets::card(canvas, card, theme.menu.radius_large(), c.lit(), c.edge());
+            }
 
             let middle = x + card_w / 2;
             let icon_y = card_y + card_h / 3;
@@ -1844,16 +1732,15 @@ impl Menu {
             }
 
             let room = (card_w - 16).max(0) as u32;
-            let label = self.font.elide(&row.label, name_size, room);
-            let label_w = self.font.measure(&label, name_size) as i32;
             let name_y = card_y + card_h * 2 / 3;
-            let ink = if focused {
-                theme.color.accent
+            let (face, ink) = if focused {
+                (&mut self.bold, theme.color.foreground)
             } else {
-                theme.color.foreground
+                (&mut self.font, theme.color.soft())
             };
-            self.font
-                .draw(canvas, &label, middle - label_w / 2, name_y, name_size, ink);
+            let label = face.elide(&row.label, name_size, room);
+            let label_w = face.measure(&label, name_size) as i32;
+            face.draw(canvas, &label, middle - label_w / 2, name_y, name_size, ink);
             if !row.note.is_empty() {
                 let note = self.mono.elide(&row.note, note_size, room);
                 let note_w = self.mono.measure(&note, note_size) as i32;
@@ -1870,29 +1757,26 @@ impl Menu {
 
         // One dot per card: where you are when the strip runs off the edges.
         let dot = 6;
-        let spacing = 12;
-        let dots_w = count * spacing - (spacing - dot);
-        let dots_x = (width - dots_w) / 2;
+        let spacing = 14;
+        let dots_x = (width - (count - 1) * spacing) / 2;
         let dots_y = card_y + card_h + gap;
         for index in 0..count {
-            let colour = if index == cursor {
-                theme.color.accent
+            let x = dots_x + index * spacing;
+            let (w, ink) = if index == cursor {
+                (dot * 2, theme.color.accent)
             } else {
-                theme.color.border
+                (dot, theme.color.border)
             };
-            canvas.rect(
-                dots_x + index * spacing,
-                dots_y,
-                dot as u32,
-                dot as u32,
-                colour,
-            );
+            widgets::fill(canvas, Rect::new(x - w / 2, dots_y, w, dot), 3, ink);
         }
     }
 
+    /// The quick panel: a switch, a slider or a readout per row, and the ways
+    /// out as ordinary rows: one column, one thing per line.
     fn draw_quick(&mut self, canvas: &mut Canvas, top: i32, bottom: i32) {
         let theme = self.theme.clone();
-        let pad = theme.menu.padding_x as i32;
+        let c = &theme.color;
+        let left = theme.menu.padding_x as i32 / 2;
         let rows = self.model.visible_rows();
         let cursor = self.model.screen().list.cursor_index();
         self.row_hits.clear();
@@ -1901,13 +1785,17 @@ impl Menu {
             return;
         }
 
-        let row_h = ((bottom - top - 8) / rows.len().max(1) as i32).min(56);
-        let icon_size = 24;
+        let row_h = ((bottom - top) / rows.len().max(1) as i32).min(54);
+        let lead = ROW_BADGE.min(row_h - 8);
+        let size = theme.font.size_menu;
+        let small = theme.font.size_hint;
+        let card_right = self.row_right(canvas);
+        let right = card_right - 12;
         let readonly = self.readonly();
         if !readonly {
             let y = self.motion.glide(top + cursor as i32 * row_h);
-            canvas.rect(0, y, canvas.width, row_h as u32, theme.color.background_alt);
-            canvas.rect(0, y, 3, row_h as u32, theme.color.accent);
+            let card = Rect::new(left, y + 1, card_right - left, row_h - 2);
+            widgets::cursor(canvas, card, theme.menu.radius, c);
         }
 
         for (index, row) in rows.iter().enumerate() {
@@ -1915,144 +1803,56 @@ impl Menu {
             let focused = index == cursor && !readonly;
             self.row_hits
                 .push((0, y, canvas.width as i32, y + row_h, index));
-            let centre = y + row_h / 2;
-            if let Some(icon) = self.icons.get_symbolic(&row.icon, icon_size) {
-                icon.draw_tinted(
-                    canvas,
-                    pad,
-                    centre - icon_size as i32 / 2,
-                    if focused {
-                        theme.color.accent
-                    } else {
-                        theme.color.muted
-                    },
-                );
-            }
-            let label_x = pad + icon_size as i32 + 12;
-            self.font.draw(
-                canvas,
-                &row.label,
-                label_x,
-                centre + (theme.font.size_menu / 3.0) as i32,
-                theme.font.size_menu,
-                theme.color.foreground,
-            );
+            let centre = y + row_h / 2 - 1;
+            let x = left + 11;
+            self.draw_lead(canvas, row, x, centre, lead);
+            let label_x = x + ROW_BADGE + 12;
+            let (face, ink) = if focused {
+                (&mut self.bold, c.foreground)
+            } else {
+                (&mut self.font, c.soft())
+            };
+            let baseline = widgets::baseline(centre, size);
+            face.draw(canvas, &row.label, label_x, baseline, size, ink);
 
-            let right = canvas.width as i32 - pad;
-            match row.glyph.split(':').next().unwrap_or("") {
+            let mut parts = row.glyph.split(':');
+            let kind = parts.next().unwrap_or("");
+            let value: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            match kind {
                 "switch" => {
-                    let on = row.glyph.ends_with("on");
-                    let w = 62;
-                    let h = 26;
-                    let x = right - w;
-                    let colour = if on {
-                        theme.color.accent
+                    widgets::toggle(canvas, right, centre, row.glyph.ends_with("on"), c);
+                    self.note(canvas, &row.note, right - widgets::TOGGLE_W - 12, centre);
+                }
+                "bar" | "slide" => {
+                    let slide = kind == "slide";
+                    let note_w = self.mono.measure(&row.note, small) as i32;
+                    // A slider's readouts share a column, so its track does
+                    // not change length as the number does.
+                    let column = if slide {
+                        note_w.max(self.mono.measure("muted", small) as i32)
                     } else {
-                        theme.color.border
+                        note_w
                     };
-                    canvas.rounded_rect(x, centre - h / 2, w as u32, h as u32, 2, colour);
-                    let text = if on { "ON" } else { "OFF" };
-                    let tw = self.mono_bold.measure(text, theme.font.size_hint) as i32;
-                    self.mono_bold.draw(
-                        canvas,
-                        text,
-                        x + (w - tw) / 2,
-                        centre + 5,
-                        theme.font.size_hint,
-                        if on {
-                            theme.color.accent_fg
-                        } else {
-                            theme.color.muted
-                        },
-                    );
-                    self.note(canvas, &row.note, x - 10, centre);
-                }
-                "bar" => {
-                    let value: i32 = row
-                        .glyph
-                        .split(':')
-                        .nth(1)
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0);
-                    let note_w = self.mono.measure(&row.note, theme.font.size_hint) as i32;
-                    let bar_x = label_x + 130;
-                    let bar_w = right - note_w - 12 - bar_x;
-                    canvas.rect(bar_x, centre - 5, bar_w as u32, 10, theme.color.border);
-                    let filled = bar_w * value.clamp(0, 100) / 100;
-                    let colour = match value {
-                        85..=100 => theme.color.critical,
-                        60..=84 => theme.color.warning,
-                        _ => theme.color.accent,
+                    let track_x = label_x + 124;
+                    let track_w = right - column - 14 - track_x;
+                    let lit = match value {
+                        85..=100 if !slide => c.critical,
+                        60..=84 if !slide => c.warning,
+                        _ => c.accent,
                     };
-                    canvas.rect(bar_x, centre - 5, filled as u32, 10, colour);
-                    self.mono.draw(
-                        canvas,
-                        &row.note,
-                        right - note_w,
-                        centre + 5,
-                        theme.font.size_hint,
-                        theme.color.foreground,
-                    );
-                }
-                "slide" => {
-                    let value: i32 = row
-                        .glyph
-                        .split(':')
-                        .nth(1)
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0);
-                    let note_w = self.mono.measure(&row.note, theme.font.size_hint) as i32;
-                    let track_x = label_x + 130;
-                    let track_w = right - note_w - 12 - track_x;
-                    canvas.rect(track_x, centre - 2, track_w as u32, 4, theme.color.border);
-                    let filled = track_w * value.clamp(0, 100) / 100;
-                    canvas.rect(track_x, centre - 2, filled as u32, 4, theme.color.accent);
-                    canvas.rounded_rect(
-                        track_x + filled - 4,
-                        centre - 9,
-                        8,
-                        18,
-                        2,
-                        theme.color.accent,
-                    );
-                    self.mono.draw(
-                        canvas,
-                        &row.note,
-                        right - note_w,
-                        centre + 5,
-                        theme.font.size_hint,
-                        theme.color.foreground,
-                    );
+                    let track = Rect::new(track_x, centre - 3, track_w, 6);
+                    widgets::level(canvas, track, value, slide, lit, c.border);
+                    let baseline = widgets::baseline(centre, small);
+                    self.mono
+                        .draw(canvas, &row.note, right - note_w, baseline, small, c.soft());
                 }
                 // A row that leads somewhere says so, the same way a submenu
                 // row in a plain list does.
                 "nav" => {
-                    let size = theme.font.size_menu;
-                    let colour = if focused {
-                        theme.color.accent
-                    } else {
-                        theme.color.muted
-                    };
-                    let w = self.font.measure(">", size) as i32;
-                    self.font.draw(
-                        canvas,
-                        ">",
-                        right - w,
-                        centre + (size / 3.0) as i32,
-                        size,
-                        colour,
-                    );
+                    let ink = if focused { c.accent } else { c.muted };
+                    widgets::chevron(canvas, right - 4, centre, 11, ink);
                 }
                 _ => self.note(canvas, &row.note, right, centre),
-            }
-            if readonly && index + 1 < rows.len() {
-                canvas.rect(
-                    pad,
-                    y + row_h - 1,
-                    canvas.width - 2 * pad as u32,
-                    1,
-                    theme.color.border,
-                );
             }
         }
         self.draw_scrollbar(canvas, canvas.width as i32, top, bottom);
@@ -2065,14 +1865,10 @@ impl Menu {
         }
         let size = self.theme.font.size_hint;
         let width = self.mono.measure(note, size) as i32;
-        self.mono.draw(
-            canvas,
-            note,
-            right - width,
-            centre + 5,
-            size,
-            self.theme.color.muted,
-        );
+        let ink = self.theme.color.muted;
+        let baseline = widgets::baseline(centre, size);
+        self.mono
+            .draw(canvas, note, right - width, baseline, size, ink);
     }
 
     fn toggle_mode(&mut self) -> bool {
@@ -2150,15 +1946,9 @@ impl Menu {
             c.background,
             170,
         );
-        canvas.rounded_rect(
-            x - 1,
-            y - 1,
-            (width + 2) as u32,
-            (height + 2) as u32,
-            radius,
-            c.accent,
-        );
-        canvas.rounded_rect(x, y, width as u32, height as u32, radius, c.background_alt);
+        let card = Rect::new(x - 1, y - 1, width + 2, height + 2 + widgets::LIFT);
+        let large = theme.menu.radius_large();
+        widgets::card(canvas, card, large, c.background_alt, c.edge());
 
         let mut line = y + pad + title as i32;
         let lead = "Join ";
@@ -2190,7 +1980,7 @@ impl Menu {
             let room = ((fw - 24) / char_w).max(1) as usize;
             let count = shown.chars().count();
             let tail: String = shown.chars().skip(count.saturating_sub(room)).collect();
-            let baseline = fy + (field_h as f32 * 0.68) as i32;
+            let baseline = widgets::baseline(fy + field_h / 2, title);
             let end = self
                 .mono
                 .draw(canvas, &tail, fx + 10, baseline, title, c.foreground);
@@ -2199,15 +1989,9 @@ impl Menu {
             }
 
             let bx = fx + fw + 8;
-            canvas.rounded_rect(
-                bx,
-                fy,
-                button_w as u32,
-                field_h as u32,
-                radius,
-                c.background,
-            );
-            let ink = if reveal { c.accent } else { c.muted };
+            let key = Rect::new(bx, fy, button_w, field_h);
+            widgets::raised(canvas, key, radius, c.border);
+            let ink = if reveal { c.accent } else { c.soft() };
             let icon = if reveal {
                 "view-conceal"
             } else {
@@ -2239,9 +2023,6 @@ impl Menu {
     fn draw_hints(&mut self, canvas: &mut Canvas, top: i32) {
         let theme = &self.theme;
         let height = theme.menu.hint_height;
-        canvas.rect(0, top, canvas.width, height, theme.color.background_alt);
-        canvas.rect(0, top, canvas.width, 1, theme.color.border);
-
         let filtering = self.model.screen().list.mode() == Mode::Filter;
         let on_switcher = matches!(
             self.model.screen().source,
@@ -2322,8 +2103,9 @@ impl Menu {
             hints = prompt_hints(prompt, mouse || pt35_ui::keys::letters_are_buttons());
         }
         let size = theme.font.size_hint;
-        let baseline = top + (height as f32 * 0.62) as i32;
         let centre = top + height as i32 / 2;
+        let baseline = widgets::baseline(centre - widgets::LIFT / 2, size);
+        let radius = theme.menu.radius_small();
 
         // Each chip takes the width it needs and the slack is shared out
         // between them: even slots cut the last word off when the legend is
@@ -2331,8 +2113,9 @@ impl Menu {
         let widths: Vec<i32> = hints
             .iter()
             .map(|hint| {
-                let pill = (self.bold.measure(hint.button, size) as i32 + 14).max(24);
-                pill + 6 + self.font.measure(hint.action, size) as i32
+                widgets::keycap_width(&mut self.bold, hint.button, size)
+                    + HINT_GAP
+                    + self.font.measure(hint.action, size) as i32
             })
             .collect();
         let total: i32 = widths.iter().sum();
@@ -2344,19 +2127,10 @@ impl Menu {
         let mut x = gap;
         for (index, hint) in hints.iter().enumerate() {
             let start = x;
-            let (pill, ink) = self.button_colors(hint.button);
-            let label_w = self.bold.measure(hint.button, size) as i32;
-            let pill_w = (label_w + 14).max(24);
-            canvas.rounded_rect(x, centre - 12, pill_w as u32, 24, 12, pill);
-            self.bold.draw(
-                canvas,
-                hint.button,
-                x + (pill_w - label_w) / 2,
-                baseline,
-                size,
-                ink,
-            );
-            x += pill_w + 6;
+            let colors = self.button_colors(hint.button);
+            let bold = &mut self.bold;
+            x += widgets::keycap(canvas, bold, hint.button, x, centre, size, radius, colors);
+            x += HINT_GAP;
 
             // Only when it cannot fit: elide the words, never the pill.
             let room = if tight {
@@ -2366,7 +2140,7 @@ impl Menu {
             };
             let action = self.font.elide(hint.action, size, room);
             self.font
-                .draw(canvas, &action, x, baseline, size, self.theme.color.muted);
+                .draw(canvas, &action, x, baseline, size, self.theme.color.soft());
             x += self.font.measure(&action, size) as i32;
             self.hint_hits.push((start, top, x + gap / 2, hint.button));
             x += gap;
@@ -2590,15 +2364,32 @@ impl App for Menu {
             _ => {}
         }
         if self.on_launcher() {
-            let mode = self.model.screen().list.mode();
+            let list = &self.model.screen().list;
+            let mode = list.mode();
+            let columns = list.columns();
+            let at = list.cursor_index();
+            // The end of a line of tiles. A list is one tile wide.
+            let at_edge = at % columns + 1 == columns || list.selected_position() + 1 >= list.len();
             match (self.side, navigate(&key, mode)) {
-                // Right leaves the app list for the side buttons, left comes
-                // back. Nothing else about the launcher is two-dimensional.
-                (None, Navigation::Right) => {
-                    self.side = Some(0);
+                // Right leaves the apps for the dock, left comes back, on the
+                // same line of the grid both ways.
+                (None, Navigation::Right) if at_edge => {
+                    let line = if columns > 1 { at / columns } else { 0 };
+                    self.side = Some(line.min(SIDE.len() - 1));
                     return true;
                 }
-                (Some(_), Navigation::Left) | (Some(_), Navigation::Back) => {
+                (Some(line), Navigation::Left) => {
+                    self.side = None;
+                    if columns > 1 {
+                        // A short last line ends early.
+                        let list = &mut self.model.screen_mut().list;
+                        let start = line.min(list.rows() - 1) * columns;
+                        let mut tiles = (start..start + columns).rev();
+                        tiles.any(|tile| list.focus_window(tile));
+                    }
+                    return true;
+                }
+                (Some(_), Navigation::Back) => {
                     self.side = None;
                     return true;
                 }
@@ -2807,21 +2598,19 @@ impl App for Menu {
         // would be drawn over the error.
         let mut body_bottom = hint_top;
         if let Some(message) = self.error.clone() {
+            let c = self.theme.color.clone();
             let size = self.theme.font.size_hint;
-            let height = 26;
+            let height = 38;
             let y = hint_top - height;
-            canvas.rect(0, y, canvas.width, height as u32, self.theme.color.critical);
-            let text =
-                self.font
-                    .elide(&message, size, canvas.width - 2 * self.theme.menu.padding_x);
-            self.font.draw(
-                canvas,
-                &text,
-                self.theme.menu.padding_x as i32,
-                y + 18,
-                size,
-                self.theme.color.background,
-            );
+            let card = Rect::new(8, y, canvas.width as i32 - 16, height);
+            let wash = c.background_alt.mix(c.critical, 50);
+            widgets::card(canvas, card, self.theme.menu.radius, wash, c.critical);
+            let centre = card.centre().1 - widgets::LIFT / 2;
+            widgets::cross(canvas, card.x + 18, centre, 9, c.critical);
+            let text = self.bold.elide(&message, size, (card.w - 46).max(0) as u32);
+            let baseline = widgets::baseline(centre, size);
+            self.bold
+                .draw(canvas, &text, card.x + 34, baseline, size, c.foreground);
             body_bottom = y;
         }
         let screen = (self.model.depth(), self.model.screen().title.clone());
@@ -2875,26 +2664,24 @@ impl App for Menu {
     }
 }
 
+/// Rows and columns of the launcher's grid, or `None` for a list.
+fn launcher_grid(theme: &Theme) -> Option<(usize, usize)> {
+    if theme.menu.launcher == pt35_common::theme::LauncherLayout::List {
+        return None;
+    }
+    let bands = theme.bar.height + theme.menu.header_height + theme.menu.hint_height;
+    let body = 480u32.saturating_sub(bands + 12);
+    let rows = (body / theme.menu.launcher_tile_height.max(1)).max(1);
+    Some((rows as usize, theme.menu.launcher_columns.max(2) as usize))
+}
+
 pub fn run(page: Option<String>) -> Result<()> {
     let (theme, theme_problems) = pt35_common::load_theme_report();
     let tree = pt35_common::load_config("pt35/menu.toml");
-    // The first face that loads. A missing bold or mono face is not worth
-    // failing over: the regular one reads.
-    let load = |faces: &[&String]| {
-        let mut last = Err(anyhow::anyhow!("no font"));
-        for face in faces {
-            last = Font::load(face);
-            if last.is_ok() {
-                break;
-            }
-        }
-        last
-    };
     let f = &theme.font;
-    let font = load(&[&f.family])?;
-    let mono = load(&[&f.family_mono, &f.family])?;
-    let bold = load(&[&f.family_bold, &f.family])?;
-    let mono_bold = load(&[&f.family_mono_bold, &f.family_mono, &f.family])?;
+    let font = Font::load_first(&[&f.family])?;
+    let mono = Font::load_first(&[&f.family_mono, "DejaVu Sans Mono", &f.family])?;
+    let bold = Font::load_first(&[&f.family_bold, "DejaVu Sans Bold", &f.family])?;
     let body = 480u32
         .saturating_sub(theme.bar.height)
         .saturating_sub(theme.menu.header_height)
@@ -2904,11 +2691,13 @@ pub fn run(page: Option<String>) -> Result<()> {
     let rows = (body.saturating_sub(12) / theme.menu.row_height.max(1))
         .clamp(1, theme.menu.rows_visible.max(1)) as usize;
     let grid_rows = (body / (theme.menu.tile_height + theme.menu.gap).max(1)).max(1) as usize;
+    let launcher = launcher_grid(&theme);
     // A screen name may be a builtin rather than a page in menu.toml, and that
     // includes the root: the launcher is assembled, not written down.
     let tree: pt35_common::menu::MenuTree = tree;
     let root = pt35_common::menu::Builtin::from_name(&tree.root);
     let mut model = Model::sized(tree, None, rows, grid_rows, theme.menu.columns as usize);
+    model.set_launcher_grid(launcher);
     if let Some(builtin) = root {
         model.set_root_dynamic(
             builtin,
@@ -2923,7 +2712,7 @@ pub fn run(page: Option<String>) -> Result<()> {
         model.open_page(name);
         model.mark_entry();
     }
-    let mut menu = Menu::new(theme, font, mono, bold, mono_bold, model);
+    let mut menu = Menu::new(theme, font, mono, bold, model);
     // The banner is the only place a broken theme file can say so.
     if let Some(problem) = theme_problems.first() {
         menu.error = Some(format!("Left out {problem}"));

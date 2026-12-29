@@ -29,7 +29,7 @@ motion while a button is down. A real mouse or a finger can drag.
 | control | what it does |
 |---|---|
 | D-pad up/down | move |
-| D-pad left/right | change a quick setting, or move in a grid |
+| D-pad left/right | change a quick setting, or move in the app grid |
 | A, Enter | open |
 | B, Backspace | back one screen |
 | X, `/`, or type on the launcher | search |
@@ -38,6 +38,10 @@ motion while a button is down. A real mouse or a finger can drag.
 | Select | window switcher; on the switcher, close it |
 | R | switch mode |
 | Start, Escape | close the menu |
+
+On the launcher, right from the last app of a line goes to Windows, Settings and
+Power, and left comes back. Settings > Menu > App grid turns the grid into a
+list.
 
 On the window switcher: left and right move, A switches, B goes back to your
 app, Y and L close one window, X closes all of them (it asks first).
@@ -56,13 +60,13 @@ The menu works like any desktop, in either mode, with a plugged-in mouse too.
 | right click | the row's menu: Open and Pin on an app, Switch to, Close and Close all on a window |
 | wheel | scrolls |
 | scrollbar | click to jump, drag to move |
-| header | `PT35 < SETTINGS < SYSTEM`: click a name to go back to it |
+| header | `Launcher > Settings > System`: click a name to go back to it |
 
 Touch works the same way: tap a row, a tile or a legend pill.
 
 ## The taskbar
 
-One icon per open window, the focused one filled. Tap one to switch, even with
+One icon per open window, the focused one underlined. Tap one to switch, even with
 the menu up. The skull brings the launcher to the front. The red `x` closes the
 focused window.
 

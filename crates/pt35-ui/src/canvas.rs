@@ -2,6 +2,20 @@
 
 use pt35_common::theme::Rgb;
 
+/// How much of the pixel at `dx`, `dy` a disc of radius `r` covers. Only the
+/// ring the edge runs through needs the root.
+fn disc(dx: i32, dy: i32, r: i32) -> u8 {
+    let square = 4 * (dx * dx + dy * dy);
+    if square <= (2 * r - 1).pow(2) {
+        255
+    } else if square >= (2 * r + 1).pow(2) {
+        0
+    } else {
+        let distance = (square as f32).sqrt() / 2.0;
+        ((r as f32 + 0.5 - distance) * 255.0).clamp(0.0, 255.0) as u8
+    }
+}
+
 pub struct Canvas {
     pub width: u32,
     pub height: u32,
@@ -117,9 +131,7 @@ impl Canvas {
         for (cx, cy, sx, sy) in corners {
             for dy in 0..=r {
                 for dx in 0..=r {
-                    let distance = ((dx * dx + dy * dy) as f32).sqrt();
-                    let coverage = ((r as f32 + 0.5 - distance) * 255.0).clamp(0.0, 255.0) as u8;
-                    self.blend(cx + sx * dx, cy + sy * dy, coverage, color);
+                    self.blend(cx + sx * dx, cy + sy * dy, disc(dx, dy, r), color);
                 }
             }
         }
@@ -130,9 +142,32 @@ impl Canvas {
         let r = radius as i32;
         for dy in -r..=r {
             for dx in -r..=r {
-                let distance = ((dx * dx + dy * dy) as f32).sqrt();
-                let coverage = ((r as f32 + 0.5 - distance) * 255.0).clamp(0.0, 255.0) as u8;
-                self.blend(cx + dx, cy + dy, coverage, color);
+                self.blend(cx + dx, cy + dy, disc(dx, dy, r), color);
+            }
+        }
+    }
+
+    /// A line with round ends, anti-aliased: chevrons, ticks and crosses.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Rgb) {
+        let half = width / 2.0;
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = (dx * dx + dy * dy).max(f32::EPSILON);
+        let reach = half + 1.0;
+        let span = |a: f32, b: f32| {
+            (
+                (a.min(b) - reach).floor() as i32,
+                (a.max(b) + reach).ceil() as i32,
+            )
+        };
+        let ((x0, x1), (y0, y1)) = (span(from.0, to.0), span(from.1, to.1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let (px, py) = (x as f32 - from.0, y as f32 - from.1);
+                let t = ((px * dx + py * dy) / length).clamp(0.0, 1.0);
+                let (ox, oy) = (px - t * dx, py - t * dy);
+                let distance = (ox * ox + oy * oy).sqrt();
+                let coverage = ((half + 0.5 - distance) * 255.0).clamp(0.0, 255.0) as u8;
+                self.blend(x, y, coverage, color);
             }
         }
     }
@@ -152,6 +187,11 @@ impl Canvas {
             return;
         }
         let index = (y as u32 * self.width + x as u32) as usize;
+        // Most of an icon, a glyph's stems and a corner's inside.
+        if coverage == 255 {
+            self.pixels[index] = color.to_argb8888();
+            return;
+        }
         let dst = self.pixels[index];
         let a = coverage as u32;
         let inv = 255 - a;
@@ -263,6 +303,17 @@ mod tests {
             0xff00_0000,
             "outside the radius is untouched"
         );
+    }
+
+    #[test]
+    fn a_line_has_a_solid_core_and_ends_where_it_should() {
+        let mut canvas = Canvas::new(20, 20);
+        canvas.fill(Rgb(0, 0, 0));
+        canvas.line((4.0, 10.0), (14.0, 10.0), 2.0, Rgb(0xff, 0xff, 0xff));
+        assert_eq!(canvas.pixel(9, 10), 0xffff_ffff);
+        assert_eq!(canvas.pixel(9, 14), 0xff00_0000);
+        assert_eq!(canvas.pixel(18, 10), 0xff00_0000);
+        canvas.line((-5.0, -5.0), (40.0, 40.0), 2.0, Rgb(0xff, 0, 0)); // clipped
     }
 
     #[test]

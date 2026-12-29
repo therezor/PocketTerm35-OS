@@ -10,7 +10,7 @@
 
 [color]
 background      = "#0a1310"
-background_alt  = "#121f1a"
+background_alt  = "#14231d"
 foreground      = "#dcf3e5"
 muted           = "#7aa48e"
 accent          = "#3ddc97"
@@ -19,6 +19,10 @@ warning         = "#e8c468"
 critical        = "#ef6b73"
 ok              = "#3ddc97"
 border          = "#254236"
+# Two more hues for the icon squares, next to the accent, X's cyan, the
+# warning and the critical colour.
+violet          = "#b48ef0"
+orange          = "#f0a35e"
 
 # Face-button pills in the hint bar, matching the physical buttons.
 button_a        = "#3ddc97"
@@ -27,17 +31,20 @@ button_x        = "#5fd0e8"
 button_y        = "#e8c468"
 button_neutral  = "#254236"
 
+# Inter and JetBrains Mono, as Gh0st OS draws them. Both ship with the shell,
+# cut down to the glyphs it needs. DejaVu stands in when a file is missing and
+# for a letter they do not have.
 [font]
-family          = "DejaVu Sans"
-# Anything you press is bold: a chip or a legend has to read at a glance, and
-# 640x480 gives it fewer pixels than the text it sits next to.
-family_bold     = "DejaVu Sans Bold"
-family_mono      = "DejaVu Sans Mono"
-family_mono_bold = "DejaVu Sans Mono Bold"
+family           = "Inter"
+# What is selected, and anything you press.
+family_bold      = "Inter SemiBold"
+family_mono      = "JetBrains Mono"
+family_mono_bold = "JetBrains Mono Bold"
 size_bar        = 15.0
-size_menu       = 23.0
-size_title      = 24.0
+size_menu       = 21.0
+size_title      = 20.0
 size_hint       = 16.0
+size_tile       = 15.0     # an app's name under its tile
 
 [bar]
 height        = 34
@@ -52,25 +59,28 @@ menu_icon     = "skull"  # skull | bars
 dock_labels   = false    # names next to the taskbar icons
 
 [menu]
-# 480 - 34 (bar) - 46 (header) - 46 (hints) = 354px of body. pt35-menu
+# 480 - 34 (bar) - 36 (header) - 44 (hints) = 366px of body. pt35-menu
 # recomputes this and clamps, so the number here is a ceiling, not a promise.
 rows_visible  = 7
 row_height    = 50
 padding_x     = 14
-show_numbers  = true
+show_numbers  = false    # 1-9 pick a row either way
 filter_hint   = "type to search"   # header text while a search is empty
 recents       = 5        # launches kept at the top of the launcher, 0 for none
 show_desktop_entries = true   # false: only the apps in apps.toml
 animations    = 3        # 0 off, 1 slowest to 5 fastest; 3 is ~0.1s. GTK apps animate unless 0
 type_to_search = true    # typing on the launcher searches; false on stock firmware
 window_previews = true   # switcher cards show each window as it last looked
-header_height = 46
-hint_height   = 46
-radius        = 2
-columns       = 3
+header_height = 36
+hint_height   = 44
+radius        = 8        # rows; cards are rounder, key pills less
+launcher      = "grid"   # grid | list
+launcher_columns     = 4
+launcher_tile_height = 112   # the least; tiles grow to fill the screen
+columns       = 3        # tiles across a `layout = "grid"` page
 tile_height   = 86
 gap           = 10
-scrollbar_width = 8      # also a target: click the track, drag the thumb
+scrollbar_width = 4      # also a target: click the track, drag the thumb
 
 # GTK and Qt apps. dark | light | keep (leave the desktop settings alone).
 # Applied through gsettings at login and on reload; Qt follows GTK.
@@ -79,12 +89,12 @@ color_scheme  = "dark"
 gtk_dark      = "Adwaita-dark"
 gtk_light     = "Adwaita"
 
-# Papirus is packaged and readable at this size. Anything the theme does not
-# have falls back to a letter in a coloured badge.
+# Apps' icons. The shell's own are compiled in. Anything the theme does not
+# have falls back to a letter.
 [icons]
 theme         = "Papirus-Dark"
 size_bar      = 18
-size_tile     = 32
+size_tile     = 40
 
 # Mouse mode. 16px at 40 repeats a second crosses the 640px panel in a second,
 # and still lands on a 24px close button.

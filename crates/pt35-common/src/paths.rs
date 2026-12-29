@@ -76,6 +76,17 @@ pub fn state_dir() -> PathBuf {
     }
 }
 
+/// What is quicker to read back than to work out again. Safe to delete.
+pub fn cache_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+        return PathBuf::from(xdg).join("pt35");
+    }
+    match std::env::var_os("HOME") {
+        Some(home) => PathBuf::from(home).join(".cache/pt35"),
+        None => std::env::temp_dir().join("pt35-cache"),
+    }
+}
+
 /// The launcher rows you pinned to the top, in the order you pinned them.
 pub fn pins_path() -> PathBuf {
     state_dir().join("pinned")
