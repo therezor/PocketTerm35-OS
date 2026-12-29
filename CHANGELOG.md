@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.1 (2026-12-29)
+
+### Added
+
+- Updates come through apt: `sudo apt update && sudo apt upgrade`. Run the
+  install command once more to add the repository.
+
+### Fixed
+
+- An update started from another account no longer changes who the desktop logs
+  in as.
+
 ## 0.5.0 (2026-12-29)
 
 ### Added
